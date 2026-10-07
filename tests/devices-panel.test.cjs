@@ -112,6 +112,9 @@ test("localizes panel labels from Home Assistant's language", () => {
     "common.cancel":"ui.common.cancel",
     "common.details":"ui.dialogs.more_info_control.details",
     "common.loading":"ui.init.loading",
+    "common.no_history":"ui.components.history_charts.no_history_found",
+    "common.not_loaded":"ui.panel.config.integrations.integration.not_loaded",
+    "common.now":"ui.panel.energy.title.now",
     "common.open":"ui.card.cover.open_cover",
     "common.refresh":"ui.common.refresh",
     "common.retry":"ui.panel.app.retry",
@@ -122,9 +125,13 @@ test("localizes panel labels from Home Assistant's language", () => {
     "common.turn_on":"ui.card.common.turn_on",
     "panel.device_one":"ui.panel.config.devices.type.device_heading",
     "panel.device_other":"ui.panel.config.devices.caption",
+    "panel.device_configuration":"ui.panel.config.devices.caption",
     "panel.download_diagnostics":"ui.panel.config.devices.download_diagnostics",
     "panel.entities":"ui.panel.config.devices.entities.entities",
+    "panel.last_24_hours":"ui.components.date-range-picker.ranges.now-24h",
+    "panel.needs_attention":"ui.panel.config.integrations.integration_page.attention_entries",
     "panel.unavailable":"state.default.unavailable",
+    "panel.unassigned":"ui.panel.config.automation.editor.unassigned",
   };
   const nativeHass = {language:"fr", localize:key => `native:${key}`};
   for (const [key, nativeKey] of Object.entries(nativeKeys)) {

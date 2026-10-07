@@ -139,10 +139,12 @@ const root = path.resolve(__dirname, "..");
     assert.deepEqual(await editorRoomTabs.allTextContents(), ["Office"]);
     assert.equal(await editorRoomTabs.first().getAttribute("aria-selected"), "true");
     assert.equal(await editor.locator('.hub-editor[data-hub="Office"] .editor-device-tab').count(), 0);
+    assert.equal(await editor.locator('.hub-editor[data-hub="Office"] .section-visibility-panel').count(), 0);
+    assert.equal(await editor.locator('.hub-editor[data-hub="Office"] .device-section-drag-handle').count(), 2);
     assert.deepEqual(
       (await editor.locator('.hub-editor[data-hub="Office"] .device-visibility-section .device-config-name')
         .allTextContents()).map(text => text.replace(/\s+/g, " ").trim()),
-      ["Wiser Room Room", "Office thermostat RoomStat"],
+      ["Office thermostat RoomStat", "Wiser Room Room"],
     );
     assert.match(await editor.locator('.hub-editor[data-hub="Office"]').textContent(), /Office temperature/);
 

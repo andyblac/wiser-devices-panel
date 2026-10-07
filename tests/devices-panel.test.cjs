@@ -70,14 +70,6 @@ test("matches responsive group columns to the available panel width", () => {
   assert.equal(helpers.groupColumnCount(4000), 4);
 });
 
-test("normalizes configured section ordering", () => {
-  const {helpers} = setup();
-  assert.deepEqual(
-    Array.from(helpers.orderedGroupKeys(["sensors", "controls", "sensors", "unknown"])),
-    ["sensors", "controls", "actions", "heating", "environment", "energy", "safety", "diagnostics", "system"],
-  );
-});
-
 test("flows ordered sections horizontally or vertically", () => {
   const {helpers} = setup();
   const groups = [
@@ -114,7 +106,6 @@ test("localizes panel labels from Home Assistant's language", () => {
   assert.equal(helpers.languageFor({language:"de-DE"}), "de");
   assert.equal(helpers.localize("panel.needs_attention", {language:"en-GB"}), "Needs attention");
   assert.equal(helpers.localize("panel.at_a_glance", {language:"fr"}), "Vue d’ensemble");
-  assert.equal(helpers.localize("group.controls", {language:"de"}), "Gerätesteuerung");
   assert.equal(helpers.localize("panel.at_a_glance", {language:"es"}), "At a glance");
   const nativeKeys = {
     "common.close":"ui.card.cover.close_cover",
@@ -129,13 +120,10 @@ test("localizes panel labels from Home Assistant's language", () => {
     "common.stop":"ui.card.cover.stop_cover",
     "common.turn_off":"ui.card.common.turn_off",
     "common.turn_on":"ui.card.common.turn_on",
-    "group.energy":"panel.energy",
-    "group.sensors":"ui.panel.config.devices.entities.sensor",
     "panel.device_one":"ui.panel.config.devices.type.device_heading",
     "panel.device_other":"ui.panel.config.devices.caption",
     "panel.download_diagnostics":"ui.panel.config.devices.download_diagnostics",
     "panel.entities":"ui.panel.config.devices.entities.entities",
-    "panel.entity_visibility":"ui.panel.config.devices.entities.entities",
     "panel.unavailable":"state.default.unavailable",
   };
   const nativeHass = {language:"fr", localize:key => `native:${key}`};
@@ -179,22 +167,6 @@ test("uses Home Assistant's native entity name and state formatters", () => {
   assert.equal(icon.stateColor, true);
   assert.equal(display.stateObj, entity);
   assert.equal(display.hass, panel._hass);
-});
-
-test("groups dynamically discovered entity types", () => {
-  const {helpers} = setup();
-  const classify = (entity_id, attributes = {}, entry = {}) => helpers.groupFor(
-    {entity_id, ...entry},
-    state(entity_id, 1, attributes),
-  );
-  assert.equal(classify("climate.lounge"), "heating");
-  assert.equal(classify("switch.away_mode"), "controls");
-  assert.equal(classify("cover.hub_output"), "controls");
-  assert.equal(classify("sensor.hub_power", {device_class:"power"}), "energy");
-  assert.equal(classify("sensor.room_temperature", {device_class:"temperature"}), "environment");
-  assert.equal(classify("sensor.hub_signal", {device_class:"signal_strength"}), "diagnostics");
-  assert.equal(classify("select.heating_mode", {}, {entity_category:"config"}), "controls");
-  assert.equal(classify("button.identify"), "actions");
 });
 
 test("builds bounded chart geometry for live recorder data", () => {
@@ -633,7 +605,7 @@ test("applies per-hub section and entity visibility settings", () => {
   panel._config = {
     hubs:["Home"],
     hub_ids:{Home:"hub-a"},
-    card_configs:{Home:{hidden_sections:["history", "controls"], hidden_entities:[output.entity_id]}},
+    card_configs:{Home:{hidden_sections:["history", "environment"], hidden_entities:[output.entity_id]}},
   };
   panel._hub = "Home";
   panel._entries = [
@@ -679,7 +651,6 @@ test("saves visual visibility settings through the shared panel API", async () =
       hidden_devices:["device-hidden"],
       hidden_entities:["sensor.hidden"],
       show_entity_ids:true,
-      section_order:["actions", "controls"],
       section_flow:"vertical",
     },
     Workshop:{hidden_sections:["history"], hidden_devices:[], hidden_entities:[], show_entity_ids:false},
@@ -695,11 +666,9 @@ test("saves visual visibility settings through the shared panel API", async () =
     configs:{
       Home:{
         existing:true,
-        hidden_sections:["controls"],
         hidden_devices:["device-hidden"],
         hidden_entities:["sensor.hidden"],
         show_entity_ids:true,
-        section_order:["actions", "controls", "heating", "environment", "energy", "safety", "sensors", "diagnostics", "system"],
         section_flow:"vertical",
       },
       Workshop:{layout:"compact", hidden_sections:["history"]},
@@ -710,6 +679,69 @@ test("saves visual visibility settings through the shared panel API", async () =
   assert.equal(panel._hub, "Workshop");
   assert.equal(panel._editorOpen, false);
   assert.equal(panel._editorDrafts, null);
+});
+
+test("saves device ordering and removes legacy entity-section ordering", async () => {
+  const {Panel} = setup();
+  const panel = new Panel();
+  let request;
+  panel._hass = {callWS:async message => { request = message; }};
+  panel._config = {
+    panel_id:"registry-panel",
+    hubs:["Home"],
+    card_configs:{Home:{section_order:["controls", "sensors"]}},
+  };
+  panel._hub = "Home";
+  panel._editorOpen = true;
+  panel._editorHub = "Home";
+  panel._editorRooms = {Home:null};
+  panel._editorDrafts = {Home:{
+    hidden_sections:[], hidden_devices:[], hidden_entities:[], show_entity_ids:false,
+    section_flow:"horizontal", device_order:["plug", "stat"],
+  }};
+  panel._configurableDevices = () => [
+    {device:{id:"stat"}, items:[]},
+    {device:{id:"plug"}, items:[]},
+  ];
+  panel._loadHistory = () => {};
+  panel._renderSoon = () => {};
+
+  await panel._saveEditor();
+
+  assert.deepEqual(JSON.parse(JSON.stringify(request.configs.Home)), {
+    device_order:["plug", "stat"],
+  });
+});
+
+test("reorders room devices while preserving positions belonging to other rooms", () => {
+  const {Panel} = setup();
+  const panel = new Panel();
+  const panels = ["kitchen-room", "kitchen-stat"].map(device => ({dataset:{device}}));
+  const container = {
+    dataset:{hub:"Home"},
+    querySelectorAll:() => panels,
+    append(panel) {
+      panels.splice(panels.indexOf(panel), 1);
+      panels.push(panel);
+    },
+  };
+  panel.shadowRoot.querySelector = selector => selector === "#config-dialog"
+    ? {querySelectorAll:() => [container]}
+    : null;
+  panel._editorDrafts = {Home:{
+    device_order:["kitchen-room", "office-room", "kitchen-stat", "office-stat"],
+  }};
+  panel._configurableDevices = () => [
+    "kitchen-room", "office-room", "kitchen-stat", "office-stat",
+  ].map(id => ({device:{id}}));
+
+  panel._applyEditorDeviceOrder("Home", ["kitchen-stat", "kitchen-room"]);
+
+  assert.deepEqual(
+    Array.from(panel._editorDrafts.Home.device_order),
+    ["kitchen-stat", "office-room", "kitchen-room", "office-stat"],
+  );
+  assert.deepEqual(panels.map(panel => panel.dataset.device), ["kitchen-stat", "kitchen-room"]);
 });
 
 test("restores the active hub when Home Assistant recreates the panel after saving", () => {
@@ -785,7 +817,7 @@ test("builds configuration controls from registry devices and their entities", (
   panel._editorDrafts = {Home:{
     hidden_sections:[],
     hidden_devices:["plug"],
-    hidden_entities:[], show_entity_ids:false, section_order:[], section_flow:"horizontal",
+    hidden_entities:[], show_entity_ids:false, section_flow:"horizontal",
   }};
   panel._editorHub = "Home";
 
@@ -794,10 +826,11 @@ test("builds configuration controls from registry devices and their entities", (
   assert.match(markup, /data-action="editor-room"[\s\S]*>Unassigned<\/button>/);
   assert.match(markup, /data-action="visibility-device"[\s\S]*data-value="stat"/);
   assert.match(markup, /data-action="visibility-device"[\s\S]*data-value="plug"/);
-  assert.match(markup, /class="entity-visibility-section section-visibility-panel"/);
-  assert.match(markup, /class="entity-section-drag-handle"/);
+  assert.doesNotMatch(markup, /section-visibility-panel/);
   assert.match(markup, /class="entity-visibility-section device-visibility-section"[\s\S]*data-device="stat"/);
   assert.match(markup, /class="entity-visibility-section device-visibility-section"[\s\S]*data-device="plug"/);
+  assert.equal((markup.match(/class="device-section-drag-handle"/g) || []).length, 2);
+  assert.equal((markup.match(/class="entity-section-icon" icon="mdi:devices"/g) || []).length, 2);
   assert.match(markup, /Living thermostat/);
   assert.match(markup, /Smart plug/);
   assert.match(markup, /sensor\.living_temperature/);

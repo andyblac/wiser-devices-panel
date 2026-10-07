@@ -15,6 +15,12 @@ function setup() {
     cancelAnimationFrame() {},
     CustomEvent: class { constructor(type, options) { this.type = type; Object.assign(this, options); } },
     HTMLElement: class {
+      setAttribute(name, value) {
+        this._attributes ||= new Map();
+        this._attributes.set(name, String(value));
+      }
+      removeAttribute(name) { this._attributes?.delete(name); }
+      hasAttribute(name) { return this._attributes?.has(name) || false; }
       attachShadow() {
         this.shadowRoot = {
           host:this,
@@ -106,12 +112,22 @@ test("localizes panel labels from Home Assistant's language", () => {
   assert.equal(helpers.languageFor({language:"de-DE"}), "de");
   assert.equal(helpers.localize("panel.needs_attention", {language:"en-GB"}), "Needs attention");
   assert.equal(helpers.localize("panel.at_a_glance", {language:"fr"}), "Vue d’ensemble");
+  assert.equal(
+    helpers.localize("panel.settings_title", {language:"fr"}, {hub:"WiserHeat123"}),
+    "WiserHeat123 - Paramètres du panneau",
+  );
+  assert.equal(
+    helpers.localize("panel.toggle_sidebar", {language:"de"}),
+    "Seitenleiste ein-/ausblenden",
+  );
   assert.equal(helpers.localize("panel.at_a_glance", {language:"es"}), "At a glance");
   const nativeKeys = {
-    "common.close":"ui.card.cover.close_cover",
+    "common.collapse":"ui.components.data-table.collapse",
+    "common.close":"ui.common.close",
     "common.cancel":"ui.common.cancel",
     "common.details":"ui.dialogs.more_info_control.details",
-    "common.loading":"ui.init.loading",
+    "common.expand":"ui.components.data-table.expand",
+    "common.loading":"ui.common.loading",
     "common.no_history":"ui.components.history_charts.no_history_found",
     "common.not_loaded":"ui.panel.config.integrations.integration.not_loaded",
     "common.now":"ui.panel.energy.title.now",
@@ -130,8 +146,11 @@ test("localizes panel labels from Home Assistant's language", () => {
     "panel.device_configuration":"ui.panel.config.devices.caption",
     "panel.download_diagnostics":"ui.panel.config.devices.download_diagnostics",
     "panel.entities":"ui.panel.config.devices.entities.entities",
+    "panel.group_type":"ui.components.selectors.selector.type",
+    "panel.group_ungrouped":"ui.components.data-table.ungrouped",
     "panel.last_24_hours":"ui.components.date-range-picker.ranges.now-24h",
     "panel.needs_attention":"ui.panel.config.integrations.integration_page.attention_entries",
+    "panel.type_one":"ui.components.selectors.selector.type",
     "panel.unavailable":"state.default.unavailable",
     "panel.unassigned":"ui.panel.config.automation.editor.unassigned",
   };
@@ -139,6 +158,16 @@ test("localizes panel labels from Home Assistant's language", () => {
   for (const [key, nativeKey] of Object.entries(nativeKeys)) {
     assert.equal(helpers.localize(key, nativeHass), `native:${nativeKey}`);
   }
+});
+
+test("keeps complete French and German translation catalogs", () => {
+  const catalog = language => JSON.parse(fs.readFileSync(
+    path.join(__dirname, `../src/localize/languages/${language}.json`),
+    "utf8",
+  ));
+  const expectedKeys = Object.keys(catalog("en-US")).sort();
+  assert.deepEqual(Object.keys(catalog("fr")).sort(), expectedKeys);
+  assert.deepEqual(Object.keys(catalog("de")).sort(), expectedKeys);
 });
 
 test("uses Home Assistant's native entity name and state formatters", () => {
@@ -201,6 +230,54 @@ test("keeps fixed hub capability values out of history charts", () => {
   });
   assert.equal(helpers.chartable({entity_id:capacity.entity_id}, capacity), false);
   assert.equal(helpers.chartable({entity_id:output.entity_id}, output), true);
+});
+
+test("configures history chart visibility and order independently from entity visibility", () => {
+  const {Panel} = setup();
+  const panel = new Panel();
+  const temperature = state("sensor.temperature", 20, {device_class:"temperature", friendly_name:"Temperature"});
+  const humidity = state("sensor.humidity", 60, {device_class:"humidity", friendly_name:"Humidity"});
+  panel._hass = {states:{
+    [temperature.entity_id]:temperature,
+    [humidity.entity_id]:humidity,
+  }};
+  panel._config = {card_configs:{Home:{
+    hidden_entities:[temperature.entity_id],
+    history_order:[humidity.entity_id, temperature.entity_id],
+  }}};
+  panel._hub = "Home";
+  panel._hubEntries = () => [
+    {entity_id:temperature.entity_id, device_id:"room"},
+    {entity_id:humidity.entity_id, device_id:"room"},
+  ];
+
+  assert.deepEqual(
+    Array.from(panel._chartEntities(), ({entry}) => entry.entity_id),
+    [humidity.entity_id, temperature.entity_id],
+  );
+  panel._config.card_configs.Home.hidden_history_entities = [humidity.entity_id];
+  assert.deepEqual(
+    Array.from(panel._chartEntities(), ({entry}) => entry.entity_id),
+    [temperature.entity_id],
+  );
+});
+
+test("does not limit enabled history charts to the first six", () => {
+  const {Panel} = setup();
+  const panel = new Panel();
+  const entries = Array.from({length:8}, (_, index) => ({
+    entity_id:`sensor.temperature_${index + 1}`,
+    device_id:`room-${index + 1}`,
+  }));
+  panel._hass = {states:Object.fromEntries(entries.map(entry => [
+    entry.entity_id,
+    state(entry.entity_id, 20 + entries.indexOf(entry), {device_class:"temperature"}),
+  ]))};
+  panel._config = {card_configs:{Home:{}}};
+  panel._hub = "Home";
+  panel._hubEntries = () => entries;
+
+  assert.equal(panel._chartEntities().length, 8);
 });
 
 test("does not report an unpressed Home Assistant button as unavailable", () => {
@@ -640,7 +717,7 @@ test("applies per-hub section and entity visibility settings", () => {
   );
 });
 
-test("saves visual visibility settings through the shared panel API", async () => {
+test("saves visual visibility settings only for the selected hub", async () => {
   const {Panel} = setup();
   const panel = new Panel();
   let request;
@@ -652,8 +729,8 @@ test("saves visual visibility settings through the shared panel API", async () =
   };
   panel._hub = "Home";
   panel._editorOpen = true;
-  panel._editorHub = "Workshop";
-  panel._editorRooms = {Workshop:null};
+  panel._editorHub = "Home";
+  panel._editorRooms = {Home:null};
   panel._editorDrafts = {
     Home:{
       hidden_sections:["controls"],
@@ -661,8 +738,8 @@ test("saves visual visibility settings through the shared panel API", async () =
       hidden_entities:["sensor.hidden"],
       show_entity_ids:true,
       section_flow:"vertical",
+      history_group_by:"ungrouped",
     },
-    Workshop:{hidden_sections:["history"], hidden_devices:[], hidden_entities:[], show_entity_ids:false},
   };
   panel._loadHistory = () => {};
   panel._renderSoon = () => {};
@@ -679,18 +756,18 @@ test("saves visual visibility settings through the shared panel API", async () =
         hidden_entities:["sensor.hidden"],
         show_entity_ids:true,
         section_flow:"vertical",
+        history_group_by:"ungrouped",
       },
-      Workshop:{layout:"compact", hidden_sections:["history"]},
     },
   });
   assert.equal(panel._config.card_configs.Home.existing, true);
   assert.equal(panel._config.card_configs.Workshop.layout, "compact");
-  assert.equal(panel._hub, "Workshop");
+  assert.equal(panel._hub, "Home");
   assert.equal(panel._editorOpen, false);
   assert.equal(panel._editorDrafts, null);
 });
 
-test("opens the editor at the beginning of its hub and room tabs", () => {
+test("opens the editor only for the currently selected hub", () => {
   const {Panel} = setup();
   const panel = new Panel();
   panel._hass = {user:{is_admin:true}};
@@ -704,21 +781,62 @@ test("opens the editor at the beginning of its hub and room tabs", () => {
   panel._configurableDevices = () => [];
   panel._renderEditor = () => {};
   panel._tabScrollPositions.set("main-rooms:Home", 120);
-  panel._tabScrollPositions.set("editor-hubs", 80);
   panel._tabScrollPositions.set("editor-rooms:Home", 160);
   panel._tabScrollPositions.set("editor-rooms:Workshop", 240);
 
   panel._openEditor();
 
   assert.equal(panel._tabScrollPositions.get("main-rooms:Home"), 120);
-  assert.equal(panel._tabScrollPositions.has("editor-hubs"), false);
   assert.equal(panel._tabScrollPositions.has("editor-rooms:Home"), false);
-  assert.equal(panel._tabScrollPositions.has("editor-rooms:Workshop"), false);
+  assert.equal(panel._tabScrollPositions.get("editor-rooms:Workshop"), 240);
   assert.equal(panel._editorRoom, undefined);
   assert.deepEqual(JSON.parse(JSON.stringify(panel._editorRooms)), {
     Home:"Home room",
-    Workshop:"Workshop room",
   });
+  assert.deepEqual(Object.keys(panel._editorDrafts), ["Home"]);
+});
+
+test("quick grouping toggle saves only the selected hub and preserves device context", async () => {
+  const {Panel} = setup();
+  const panel = new Panel();
+  const requests = [];
+  panel._hass = {
+    user:{is_admin:true},
+    callWS:async message => requests.push(message),
+  };
+  panel._config = {
+    panel_id:"registry-panel",
+    hubs:["Home", "Workshop"],
+    card_configs:{Home:{show_entity_ids:true}, Workshop:{layout:"compact"}},
+  };
+  panel._hub = "Home";
+  panel._room = "room:kitchen";
+  panel._activeRoom = () => ({key:panel._room, deviceIds:["kitchen-room"]});
+  panel._rooms = (_hub, groupBy = panel._hubSettings().group_by) => groupBy === "type"
+    ? [{key:"type:room", deviceIds:["kitchen-room"]}]
+    : [{key:"room:kitchen", deviceIds:["kitchen-room"]}];
+  panel._syncRoom = () => {};
+  panel._loadHistory = () => {};
+  panel._renderSoon = () => {};
+
+  await panel._toggleGrouping();
+
+  assert.deepEqual(JSON.parse(JSON.stringify(requests[0])), {
+    type:"wiser/panel/configure",
+    panel_id:"registry-panel",
+    configs:{Home:{show_entity_ids:true, group_by:"type"}},
+  });
+  assert.equal(panel._config.card_configs.Home.group_by, "type");
+  assert.equal(panel._config.card_configs.Workshop.layout, "compact");
+  assert.equal(panel._room, "type:room");
+
+  await panel._toggleGrouping();
+
+  assert.deepEqual(JSON.parse(JSON.stringify(requests[1].configs)), {
+    Home:{show_entity_ids:true},
+  });
+  assert.equal(panel._config.card_configs.Home.group_by, undefined);
+  assert.equal(panel._room, "room:kitchen");
 });
 
 test("saves device ordering and removes legacy entity-section ordering", async () => {
@@ -737,7 +855,7 @@ test("saves device ordering and removes legacy entity-section ordering", async (
   panel._editorRooms = {Home:null};
   panel._editorDrafts = {Home:{
     hidden_sections:[], hidden_devices:[], hidden_entities:[], show_entity_ids:false,
-    section_flow:"horizontal", device_order:["plug", "stat"],
+    section_flow:"horizontal", group_by:"type", device_order:["plug", "stat"],
   }};
   panel._configurableDevices = () => [
     {device:{id:"stat"}, items:[]},
@@ -750,6 +868,7 @@ test("saves device ordering and removes legacy entity-section ordering", async (
 
   assert.deepEqual(JSON.parse(JSON.stringify(request.configs.Home)), {
     device_order:["plug", "stat"],
+    group_by:"type",
   });
 });
 
@@ -782,6 +901,48 @@ test("reorders room devices while preserving positions belonging to other rooms"
     ["kitchen-stat", "office-room", "kitchen-room", "office-stat"],
   );
   assert.deepEqual(panels.map(panel => panel.dataset.device), ["kitchen-stat", "kitchen-room"]);
+});
+
+test("reorders room history charts while preserving positions belonging to other rooms", () => {
+  const {Panel} = setup();
+  const panel = new Panel();
+  const rows = ["sensor.kitchen_temperature", "sensor.kitchen_humidity"]
+    .map(historyEntity => ({dataset:{historyEntity}}));
+  const container = {
+    dataset:{hub:"Home"},
+    querySelectorAll:() => rows,
+    append(row) {
+      rows.splice(rows.indexOf(row), 1);
+      rows.push(row);
+    },
+  };
+  panel.shadowRoot.querySelector = selector => selector === "#config-dialog"
+    ? {querySelectorAll:() => [container]}
+    : null;
+  panel._editorDrafts = {Home:{history_order:[
+    "sensor.kitchen_temperature",
+    "sensor.office_temperature",
+    "sensor.kitchen_humidity",
+    "sensor.office_humidity",
+  ]}};
+  panel._configurableHistoryItems = () => panel._editorDrafts.Home.history_order
+    .map(entity_id => ({entry:{entity_id}}));
+
+  panel._applyEditorHistoryOrder("Home", [
+    "sensor.kitchen_humidity",
+    "sensor.kitchen_temperature",
+  ]);
+
+  assert.deepEqual(Array.from(panel._editorDrafts.Home.history_order), [
+    "sensor.kitchen_humidity",
+    "sensor.office_temperature",
+    "sensor.kitchen_temperature",
+    "sensor.office_humidity",
+  ]);
+  assert.deepEqual(rows.map(row => row.dataset.historyEntity), [
+    "sensor.kitchen_humidity",
+    "sensor.kitchen_temperature",
+  ]);
 });
 
 test("restores the active hub when Home Assistant recreates the panel after saving", () => {
@@ -834,11 +995,101 @@ test("remembers the selected room separately for each hub", () => {
   assert.equal(panel._room, "studio");
 });
 
+test("groups panel devices by their model when Type is selected", () => {
+  const {Panel} = setup();
+  const panel = new Panel();
+  panel._hass = {areas:{bedroom:{area_id:"bedroom", name:"Bedroom"}}};
+  panel._config = {hubs:["Home"], hub_ids:{Home:"hub-a"}, card_configs:{Home:{group_by:"type"}}};
+  panel._hub = "Home";
+  panel._devices = [
+    {id:"hub", config_entries:["hub-a"], manufacturer:"Drayton", model:"HubR"},
+    {
+      id:"room", config_entries:["hub-a"], via_device_id:"hub", area_id:"bedroom", model:"Controller",
+      identifiers:[["wiser", "Home room 1"]],
+    },
+    {id:"stat", config_entries:["hub-a"], via_device_id:"hub", area_id:"bedroom", model:"RoomStat"},
+    {id:"valve", config_entries:["hub-a"], via_device_id:"hub", area_id:"bedroom", model:"iTRV"},
+    {id:"valve-2", config_entries:["hub-a"], via_device_id:"hub", model:"iTRV"},
+  ];
+
+  assert.deepEqual(
+    Array.from(panel._rooms(), group => ({name:group.name, deviceIds:Array.from(group.deviceIds)})),
+    [
+      {name:"iTRV", deviceIds:["valve", "valve-2"]},
+      {name:"Room", deviceIds:["room"]},
+      {name:"RoomStat", deviceIds:["stat"]},
+    ],
+  );
+});
+
+test("uses room identity in Type view device presentation", () => {
+  const {Panel} = setup();
+  const panel = new Panel();
+  panel._hass = {areas:{
+    kitchen:{area_id:"kitchen", name:"Kitchen"},
+    lounge:{area_id:"lounge", name:"Lounge"},
+  }};
+  panel._config = {hubs:["Home"], card_configs:{Home:{group_by:"type"}}};
+  panel._hub = "Home";
+
+  const kitchen = {
+    id:"kitchen-room", area_id:"kitchen", name:"Wiser Room", model:"Room", sw_version:"4.50.2",
+    identifiers:[["wiser", "Home room 1"]],
+  };
+  const unassigned = {id:"spare", name:"Spare valve", model:"iTRV"};
+  assert.deepEqual(Array.from(panel._deviceMetadata(kitchen, "type", "Home")), ["4.50.2"]);
+  assert.deepEqual(Array.from(panel._deviceMetadata(unassigned, "type")), ["Unassigned"]);
+  assert.deepEqual(Array.from(panel._deviceMetadata(kitchen, "room")), ["Room", "4.50.2"]);
+  assert.equal(panel._deviceName(kitchen), "Room");
+  assert.equal(panel._deviceDisplayName(kitchen, "type", "Home"), "Kitchen");
+  assert.equal(panel._deviceDisplayName(kitchen, "room", "Home"), "Room");
+  assert.equal(panel._deviceName({...kitchen, name_by_user:"Custom room"}), "Custom room");
+});
+
+test("disambiguates history charts with device or room context", () => {
+  const {Panel} = setup();
+  const panel = new Panel();
+  const temperature = state("sensor.temperature", 20, {friendly_name:"Temperature"});
+  panel._hass = {
+    areas:{kitchen:{area_id:"kitchen", name:"Kitchen"}},
+    formatEntityName:item => item.attributes.friendly_name,
+  };
+  panel._config = {hubs:["Home"], card_configs:{Home:{group_by:"type"}}};
+  panel._hub = "Home";
+  const room = {
+    id:"room", area_id:"kitchen", name:"Wiser Room",
+    identifiers:[["wiser", "Home room 1"]],
+  };
+  const thermostat = {
+    id:"thermostat", area_id:"kitchen", name:"Wiser Thermostat", model:"RoomStat",
+  };
+  panel._devices = [room, thermostat];
+
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(panel._chartPresentation({device_id:"room"}, temperature))),
+    {title:"Temperature", subtitle:"Kitchen"},
+  );
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(panel._chartPresentation({device_id:"thermostat"}, temperature))),
+    {title:"Temperature", subtitle:"Kitchen"},
+  );
+
+  panel._config.card_configs.Home = {};
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(panel._chartPresentation({device_id:"thermostat"}, temperature))),
+    {title:"Thermostat · Temperature", subtitle:""},
+  );
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(panel._chartPresentation({device_id:"room"}, temperature))),
+    {title:"Temperature", subtitle:""},
+  );
+});
+
 test("builds configuration controls from registry devices and their entities", () => {
   const {Panel} = setup();
   const panel = new Panel();
-  const temperature = state("sensor.living_temperature", 20, {friendly_name:"Temperature"});
-  const battery = state("sensor.living_battery", 80, {friendly_name:"Battery"});
+  const temperature = state("sensor.living_temperature", 20, {friendly_name:"Temperature", device_class:"temperature"});
+  const battery = state("sensor.living_battery", 80, {friendly_name:"Battery", device_class:"battery"});
   panel._hass = {states:{
     [temperature.entity_id]:temperature,
     [battery.entity_id]:battery,
@@ -857,11 +1108,17 @@ test("builds configuration controls from registry devices and their entities", (
   panel._editorDrafts = {Home:{
     hidden_sections:[],
     hidden_devices:["plug"],
-    hidden_entities:[], show_entity_ids:false, section_flow:"horizontal",
+    hidden_entities:[], hidden_history_entities:[], history_order:[],
+    show_entity_ids:false, section_flow:"horizontal", group_by:"room",
   }};
   panel._editorHub = "Home";
 
   const markup = panel._editorHubMarkup("Home", 0);
+  assert.match(markup, /class="grouping-options"/);
+  assert.match(markup, /class="entity-visibility-section history-visibility-section"/);
+  assert.equal((markup.match(/class="history-drag-handle"/g) || []).length, 2);
+  assert.equal((markup.match(/data-action="visibility-history-entity"/g) || []).length, 2);
+  assert.ok(markup.indexOf("grouping-setting") < markup.indexOf("editor-room-tab-scroll"));
   assert.match(markup, /class="editor-hub-tabs editor-room-tabs"/);
   assert.match(markup, /data-action="editor-room"[\s\S]*>Unassigned<\/button>/);
   assert.match(markup, /data-action="visibility-device"[\s\S]*data-value="stat"/);
@@ -878,6 +1135,72 @@ test("builds configuration controls from registry devices and their entities", (
   assert.match(markup, /No enabled entities are available for this device/);
   assert.match(markup, /ha-expansion-panel/);
   assert.doesNotMatch(markup, /data-action="editor-device"/);
+});
+
+test("groups Type-mode history controls into entity-type subsections", () => {
+  const {Panel} = setup();
+  const panel = new Panel();
+  const targetOne = state("sensor.bedroom_target", 19, {
+    device_class:"temperature", friendly_name:"Target temperature",
+  });
+  const targetTwo = state("sensor.office_target", 20, {
+    device_class:"temperature", friendly_name:"Target temperature",
+  });
+  const humidity = state("sensor.bedroom_humidity", 55, {
+    device_class:"humidity", friendly_name:"Humidity",
+  });
+  panel._hass = {
+    states:{
+      [targetOne.entity_id]:targetOne,
+      [targetTwo.entity_id]:targetTwo,
+      [humidity.entity_id]:humidity,
+    },
+    areas:{bedroom:{area_id:"bedroom", name:"Bedroom"}, office:{area_id:"office", name:"Office"}},
+  };
+  panel._editorDrafts = {Home:{
+    hidden_sections:[], hidden_devices:[], hidden_entities:[],
+    hidden_history_entities:[], history_order:[
+      targetOne.entity_id, targetTwo.entity_id, humidity.entity_id,
+    ],
+    show_entity_ids:false, section_flow:"horizontal", group_by:"type",
+  }};
+  panel._editorRooms = {Home:"type:room"};
+  panel._rooms = () => [{key:"type:room", name:"Room", deviceIds:["one", "two"]}];
+  panel._configurableDevices = () => [];
+  panel._configurableHistoryItems = () => [
+    {entry:{entity_id:targetOne.entity_id, device_id:"one"}, state:targetOne},
+    {entry:{entity_id:targetTwo.entity_id, device_id:"two"}, state:targetTwo},
+    {entry:{entity_id:humidity.entity_id, device_id:"one"}, state:humidity},
+  ];
+  panel._devices = [{id:"one", area_id:"bedroom"}, {id:"two", area_id:"office"}];
+  panel._deviceDisplayName = device => device.id === "one" ? "Bedroom" : "Office";
+
+  const markup = panel._editorHubMarkup("Home", 0);
+
+  assert.match(markup, /class="history-grouping-options"/);
+  assert.equal((markup.match(/class="history-visibility-subsection"/g) || []).length, 2);
+  assert.equal((markup.match(/<span>Target temperature<\/span>/g) || []).length, 1);
+  assert.equal((markup.match(/<span>Humidity<\/span>/g) || []).length, 1);
+  assert.equal((markup.match(/class="history-group-drag-handle"/g) || []).length, 2);
+  assert.equal((markup.match(/data-action="visibility-history-group"/g) || []).length, 2);
+  assert.equal((markup.match(/data-action="editor-history-group"/g) || []).length, 2);
+  assert.equal((markup.match(/class="history-visibility-subsection-body"[^>]* hidden/g) || []).length, 2);
+  assert.equal((markup.match(/class="history-visibility-subsection-body"\s+data-hub="Home"/g) || []).length, 2);
+  assert.equal((markup.match(/class="history-visibility-row"/g) || []).length, 3);
+
+  panel._config = {card_configs:{Home:{group_by:"type"}}};
+  panel._hub = "Home";
+  panel._chartEntities = () => panel._configurableHistoryItems();
+  panel._history = new Map();
+  const groupedCharts = panel._charts();
+  assert.equal((groupedCharts.match(/class="chart-subsection"/g) || []).length, 2);
+  panel._config.card_configs.Home.history_group_by = "room";
+  const roomGroupedCharts = panel._charts();
+  assert.equal((roomGroupedCharts.match(/class="chart-subsection"/g) || []).length, 2);
+  assert.match(roomGroupedCharts, /<h3>Bedroom<\/h3>/);
+  assert.match(roomGroupedCharts, /<h3>Office<\/h3>/);
+  panel._config.card_configs.Home.history_group_by = "ungrouped";
+  assert.equal((panel._charts().match(/class="chart-subsection"/g) || []).length, 0);
 });
 
 test("adds accessible labels to search and history charts", () => {
@@ -899,7 +1222,7 @@ test("adds accessible labels to search and history charts", () => {
   ];
   const charts = panel._charts();
   assert.match(charts, /role="img"/);
-  assert.match(charts, /aria-label="24-hour history for Device temperature"/);
+  assert.match(charts, /aria-label="24-hour history for RoomStat · Device temperature"/);
   assert.ok(charts.indexOf("</summary>") < charts.indexOf('class="refresh"'));
   assert.match(charts, /class="refresh"[\s\S]*aria-label="Refresh charts"/);
 

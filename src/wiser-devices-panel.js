@@ -17,10 +17,12 @@
   const FLOW_HORIZONTAL_ICON_PATH = "M3 7.45V4.15H7.4V1.49L11.71 5.8L7.4 10.11V7.45H3ZM15.75 12.2H19.05V16.6H21.71L17.4 20.91L13.09 16.6H15.75V12.2Z";
   const FLOW_VERTICAL_ICON_PATH = "M5.45 2.2H8.75V6.6H11.41L7.1 10.91L2.79 6.6H5.45V2.2ZM12.2 18.25V14.95H16.6V12.29L20.91 16.6L16.6 20.91V18.25H12.2Z";
   const NATIVE_KEYS = {
-    "common.close":"ui.card.cover.close_cover",
+    "common.collapse":"ui.components.data-table.collapse",
+    "common.close":"ui.common.close",
     "common.cancel":"ui.common.cancel",
     "common.details":"ui.dialogs.more_info_control.details",
-    "common.loading":"ui.init.loading",
+    "common.expand":"ui.components.data-table.expand",
+    "common.loading":"ui.common.loading",
     "common.no_history":"ui.components.history_charts.no_history_found",
     "common.not_loaded":"ui.panel.config.integrations.integration.not_loaded",
     "common.now":"ui.panel.energy.title.now",
@@ -39,8 +41,11 @@
     "panel.device_configuration":"ui.panel.config.devices.caption",
     "panel.download_diagnostics":"ui.panel.config.devices.download_diagnostics",
     "panel.entities":"ui.panel.config.devices.entities.entities",
+    "panel.group_type":"ui.components.selectors.selector.type",
+    "panel.group_ungrouped":"ui.components.data-table.ungrouped",
     "panel.last_24_hours":"ui.components.date-range-picker.ranges.now-24h",
     "panel.needs_attention":"ui.panel.config.integrations.integration_page.attention_entries",
+    "panel.type_one":"ui.components.selectors.selector.type",
     "panel.unavailable":"state.default.unavailable",
     "panel.unassigned":"ui.panel.config.automation.editor.unassigned",
   };
@@ -233,8 +238,19 @@
     constructor() {
       super();
       this.attachShadow({mode:"open"});
-      this.shadowRoot.innerHTML = `<div id="panel-content"></div>
+      this.shadowRoot.innerHTML = `<header>
+          <ha-button id="menu" appearance="plain" aria-label="">
+            <ha-icon icon="mdi:menu"></ha-icon>
+          </ha-button>
+          <h1 id="panel-title"></h1>
+          <nav id="hub-tabs" class="hub-tabs" role="tablist" aria-label="" hidden></nav>
+          <ha-button id="settings" appearance="plain" aria-label="" title="" disabled>
+            <ha-icon icon="mdi:cog"></ha-icon>
+          </ha-button>
+        </header>
+        <div id="panel-content"></div>
         <ha-dialog id="config-dialog" width="medium"></ha-dialog>`;
+      this._localizeHeader();
       this._entries = [];
       this._devices = [];
       this._room = null;
@@ -254,7 +270,11 @@
       this._editorRooms = {};
       this._editorError = "";
       this._savingSettings = false;
+      this._savingGrouping = false;
       this._draggedDevice = null;
+      this._draggedHistoryEntity = null;
+      this._draggedHistoryGroup = null;
+      this._expandedEditorHistoryGroups = new Set();
       this._sectionFlowControlPromise = null;
       this._sectionStates = new Map();
       this._tabScrollPositions = new Map();
@@ -268,16 +288,36 @@
       this.shadowRoot.addEventListener("click", event => this._click(event));
       this.shadowRoot.addEventListener("keydown", event => this._keydown(event));
       this.shadowRoot.addEventListener("change", event => this._change(event));
-      this.shadowRoot.addEventListener("dragstart", event => this._deviceDragStart(event));
-      this.shadowRoot.addEventListener("dragover", event => this._deviceDragOver(event));
-      this.shadowRoot.addEventListener("drop", event => this._deviceDrop(event));
-      this.shadowRoot.addEventListener("dragend", () => this._clearDeviceDrag());
+      this.shadowRoot.addEventListener("dragstart", event => {
+        this._deviceDragStart(event);
+        this._historyDragStart(event);
+        this._historyGroupDragStart(event);
+      });
+      this.shadowRoot.addEventListener("dragover", event => {
+        this._deviceDragOver(event);
+        this._historyDragOver(event);
+        this._historyGroupDragOver(event);
+      });
+      this.shadowRoot.addEventListener("drop", event => {
+        this._deviceDrop(event);
+        this._historyDrop(event);
+        this._historyGroupDrop(event);
+      });
+      this.shadowRoot.addEventListener("dragend", () => {
+        this._clearDeviceDrag();
+        this._clearHistoryDrag();
+        this._clearHistoryGroupDrag();
+      });
       this.shadowRoot.addEventListener("input", event => {
         if (event.target?.id === "search") {
           this._query = event.target.value;
           this._renderSoon();
         }
       });
+      this.shadowRoot.querySelector?.("#menu")?.addEventListener("click", () => {
+        this.dispatchEvent(new CustomEvent("hass-toggle-menu", {bubbles:true, composed:true}));
+      });
+      this.shadowRoot.querySelector?.("#settings")?.addEventListener("click", () => this._openEditor());
       const configDialog = this.shadowRoot.querySelector?.("#config-dialog");
       configDialog?.addEventListener("closed", () => this._closeEditor());
       configDialog?.addEventListener("close-dialog", () => this._closeEditor());
@@ -307,6 +347,9 @@
         this._hass.entities !== value?.entities || this._hass.devices !== value?.devices
       ));
       this._hass = value;
+      this._localizeHeader();
+      const settings = this.shadowRoot.querySelector?.("#settings");
+      if (settings) settings.hidden = !value?.user?.is_admin;
       let optimisticChanged = false;
       for (const [entityId, pending] of this._optimistic) {
         if (value?.states?.[entityId]?.state === pending.state || Date.now() - pending.at > 5000) {
@@ -410,6 +453,12 @@
     _hubSettings(hub = this._hub) {
       return this._config?.card_configs?.[hub] || {};
     }
+    _historyGrouping(settings = this._hubSettings()) {
+      if (["ungrouped", "room", "type"].includes(settings.history_group_by)) {
+        return settings.history_group_by;
+      }
+      return "type";
+    }
     _hiddenSections(hub = this._hub) {
       const settings = this._hubSettings(hub);
       return new Set(Array.isArray(settings.hidden_sections)
@@ -420,6 +469,12 @@
       const settings = this._hubSettings(hub);
       return new Set(Array.isArray(settings.hidden_entities)
         ? settings.hidden_entities
+        : []);
+    }
+    _hiddenHistoryEntities(hub = this._hub) {
+      const settings = this._hubSettings(hub);
+      return new Set(Array.isArray(settings.hidden_history_entities)
+        ? settings.hidden_history_entities
         : []);
     }
     _hiddenDevices(hub = this._hub) {
@@ -595,8 +650,6 @@
         this._selectRoom(values[next], true);
       } else if (isEditorRoom) {
         this._selectEditorRoom(tab.dataset.hub, values[next], true);
-      } else if (action === "editor-hub") {
-        this._selectEditorHub(values[next], true);
       } else if (action === "hub") {
         this._selectHub(values[next], true);
       }
@@ -664,14 +717,7 @@
       return hub ? [hub] : [];
     }
     _roomDevices(hub = this._hub, devices = this._integrationDevices(hub)) {
-      const prefix = `${hub} room `;
-      return devices.filter(device => device.identifiers?.some(identifier => {
-        if (!Array.isArray(identifier) || identifier[0] !== "wiser") return false;
-        const value = identifier[1];
-        return typeof value === "string"
-          && value.startsWith(prefix)
-          && /^\d+$/.test(value.slice(prefix.length));
-      }));
+      return devices.filter(device => this._isRoomDevice(device, hub));
     }
 
     _areaName(areaId) {
@@ -682,9 +728,53 @@
       return area?.name || "";
     }
     _deviceName(device) {
-      return device?.name_by_user || device?.name || device?.model || device?.id || "";
+      const name = String(device?.name_by_user || device?.name || device?.model || device?.id || "");
+      return name.replace(/^Wiser\s+/i, "");
     }
-    _rooms(hub = this._hub) {
+    _isRoomDevice(device, hub = this._hub) {
+      const prefix = `${hub} room `;
+      return device?.identifiers?.some(identifier => (
+        Array.isArray(identifier)
+        && identifier[0] === "wiser"
+        && typeof identifier[1] === "string"
+        && identifier[1].startsWith(prefix)
+        && /^\d+$/.test(identifier[1].slice(prefix.length))
+      )) || false;
+    }
+    _deviceDisplayName(device, groupBy = this._hubSettings().group_by, hub = this._hub) {
+      if (groupBy === "type" && this._isRoomDevice(device, hub)) {
+        return this._areaName(device?.area_id) || this._deviceName(device);
+      }
+      return this._deviceName(device);
+    }
+    _deviceMetadata(device, groupBy = this._hubSettings().group_by, hub = this._hub) {
+      const metadata = [];
+      if (groupBy === "type") {
+        if (!this._isRoomDevice(device, hub)) metadata.push(
+          this._areaName(device?.area_id) || this._t("panel.unassigned"),
+        );
+      } else metadata.push(device?.model);
+      metadata.push(device?.sw_version);
+      return metadata.filter(Boolean);
+    }
+    _deviceTypeGroups(hub = this._hub) {
+      const devices = this._integrationDevices(hub);
+      const hubId = this._hubDevice(hub, devices)?.id;
+      const groups = new Map();
+      for (const device of devices) {
+        if (device.id === hubId) continue;
+        const type = this._isRoomDevice(device, hub)
+          ? "Room"
+          : String(device.model || device.name || this._t("panel.other_type")).trim();
+        const key = `type:${type.toLocaleLowerCase(languageFor(this._hass))}`;
+        if (!groups.has(key)) groups.set(key, {key, name:type, roomDeviceId:null, deviceIds:[]});
+        groups.get(key).deviceIds.push(device.id);
+      }
+      const collator = new Intl.Collator(languageFor(this._hass), {sensitivity:"base"});
+      return [...groups.values()].sort((left, right) => collator.compare(left.name, right.name));
+    }
+    _rooms(hub = this._hub, groupBy = this._hubSettings(hub).group_by) {
+      if (groupBy === "type") return this._deviceTypeGroups(hub);
       const devices = this._integrationDevices(hub);
       const hubId = this._hubDevice(hub, devices)?.id;
       const roomDevices = this._roomDevices(hub, devices);
@@ -769,16 +859,40 @@
     }
     _chartEntities() {
       if (this._hiddenSections().has("history")) return [];
-      const hiddenEntities = this._hiddenEntities();
-      return this._hubEntries()
+      const settings = this._hubSettings();
+      const hiddenEntities = this._hiddenHistoryEntities();
+      const candidates = this._hubEntries()
         .map(entry => ({entry, state:this._hass?.states?.[entry.entity_id]}))
         .filter(({entry}) => !hiddenEntities.has(entry.entity_id))
-        .filter(({entry, state}) => chartable(entry, state))
-        .sort((left, right) => {
-          const order = ["power", "energy", "temperature", "humidity", "battery", "signal_strength", "pressure", "current", "voltage"];
-          return order.indexOf(deviceClass(left.state)) - order.indexOf(deviceClass(right.state));
-        })
-        .slice(0, 6);
+        .filter(({entry, state}) => chartable(entry, state));
+      return this._sortHistoryItems(candidates, settings.history_order);
+    }
+
+    _sortHistoryItems(items, order) {
+      const rank = new Map((Array.isArray(order) ? order : []).map((id, index) => [id, index]));
+      const classes = ["power", "energy", "temperature", "humidity", "battery", "signal_strength", "pressure", "current", "voltage"];
+      const collator = new Intl.Collator(languageFor(this._hass), {sensitivity:"base"});
+      return [...items].sort((left, right) => {
+        const leftRank = rank.has(left.entry.entity_id) ? rank.get(left.entry.entity_id) : Number.MAX_SAFE_INTEGER;
+        const rightRank = rank.has(right.entry.entity_id) ? rank.get(right.entry.entity_id) : Number.MAX_SAFE_INTEGER;
+        const leftClass = classes.indexOf(deviceClass(left.state));
+        const rightClass = classes.indexOf(deviceClass(right.state));
+        return leftRank - rightRank
+          || (leftClass < 0 ? classes.length : leftClass) - (rightClass < 0 ? classes.length : rightClass)
+          || collator.compare(
+            entityName(left.state, left.entry, this._hass),
+            entityName(right.state, right.entry, this._hass),
+          );
+      });
+    }
+
+    _configurableHistoryItems(hub = this._hub) {
+      return this._sortHistoryItems(
+        this._integrationEntries(false, hub)
+          .map(entry => ({entry, state:this._hass?.states?.[entry.entity_id]}))
+          .filter(({entry, state}) => entry.device_id && state && chartable(entry, state)),
+        this._hubSettings(hub).history_order,
+      );
     }
 
     async _loadHistory() {
@@ -836,6 +950,25 @@
 
     _t(key, values = {}) {
       return localize(key, this._hass, values);
+    }
+
+    _localizeHeader() {
+      const menu = this.shadowRoot.querySelector?.("#menu");
+      if (menu) {
+        const label = this._t("panel.toggle_sidebar");
+        menu.setAttribute("aria-label", label);
+        menu.title = label;
+      }
+      const title = this.shadowRoot.querySelector?.("#panel-title");
+      if (title) title.textContent = this._t("panel.wiser_devices");
+      const hubs = this.shadowRoot.querySelector?.("#hub-tabs");
+      if (hubs) hubs.setAttribute("aria-label", this._t("panel.wiser_hubs"));
+      const settings = this.shadowRoot.querySelector?.("#settings");
+      if (settings) {
+        const label = this._t("panel.settings");
+        settings.setAttribute("aria-label", label);
+        settings.title = label;
+      }
     }
 
     _plural(prefix, count) {
@@ -949,29 +1082,30 @@
       if (!this._hass?.user?.is_admin || !this._config?.panel_id || !this._config?.hubs?.length) return;
       const dialog = this.shadowRoot.querySelector?.("#config-dialog");
       if (dialog?.open) return;
-      this._tabScrollPositions.delete("editor-hubs");
-      for (const hub of this._config.hubs) {
-        this._tabScrollPositions.delete(`editor-rooms:${hub}`);
-      }
-      this._editorDrafts = Object.fromEntries((this._config.hubs || []).map(hub => {
-        const settings = this._hubSettings(hub);
-        return [hub, {
-          hidden_sections:Array.isArray(settings.hidden_sections) && settings.hidden_sections.includes("history")
-            ? ["history"]
-            : [],
-          hidden_devices:[...(Array.isArray(settings.hidden_devices) ? settings.hidden_devices : [])],
-          hidden_entities:[...(Array.isArray(settings.hidden_entities) ? settings.hidden_entities : [])],
-          show_entity_ids:Boolean(settings.show_entity_ids),
-          device_order:this._configurableDevices(hub).map(({device}) => device.id),
-          section_flow:sectionFlow(settings.section_flow),
-        }];
-      }));
       this._editorHub = this._config.hubs?.includes(this._hub) ? this._hub : this._config.hubs?.[0];
-      this._editorRooms = Object.fromEntries((this._config.hubs || []).map(hub => [
-        hub,
-        this._rooms(hub)[0]?.key || null,
-      ]));
+      const settings = this._hubSettings(this._editorHub);
+      this._tabScrollPositions.delete(`editor-rooms:${this._editorHub}`);
+      this._editorDrafts = {[this._editorHub]:{
+        hidden_sections:Array.isArray(settings.hidden_sections) && settings.hidden_sections.includes("history")
+          ? ["history"]
+          : [],
+        hidden_devices:[...(Array.isArray(settings.hidden_devices) ? settings.hidden_devices : [])],
+        hidden_entities:[...(Array.isArray(settings.hidden_entities) ? settings.hidden_entities : [])],
+        hidden_history_entities:[...(Array.isArray(settings.hidden_history_entities)
+          ? settings.hidden_history_entities
+          : [])],
+        history_group_by:this._historyGrouping(settings),
+        show_entity_ids:Boolean(settings.show_entity_ids),
+        device_order:this._configurableDevices(this._editorHub).map(({device}) => device.id),
+        history_order:this._configurableHistoryItems(this._editorHub).map(({entry}) => entry.entity_id),
+        section_flow:sectionFlow(settings.section_flow),
+        group_by:settings.group_by === "type" ? "type" : "room",
+      }};
+      this._editorRooms = {
+        [this._editorHub]:this._rooms(this._editorHub, this._editorDrafts[this._editorHub].group_by)[0]?.key || null,
+      };
       this._editorError = "";
+      this._expandedEditorHistoryGroups.clear();
       this._editorOpen = true;
       this._renderEditor();
       if (!customElements.get("ha-button-toggle-group")) {
@@ -1016,6 +1150,7 @@
       this._editorHub = null;
       this._editorRooms = {};
       this._editorError = "";
+      this._expandedEditorHistoryGroups.clear();
       const dialog = this.shadowRoot.querySelector?.("#config-dialog");
       if (dialog) dialog.open = false;
     }
@@ -1026,31 +1161,49 @@
       this._editorError = "";
       this._updateEditorState();
       try {
-        const configs = Object.fromEntries((this._config.hubs || []).map(hub => {
-          const draft = this._editorDrafts[hub];
-          const settings = {...this._hubSettings(hub)};
-          const hiddenSections = draft.hidden_sections?.includes("history") ? ["history"] : [];
-          const hiddenDevices = [...new Set(draft.hidden_devices || [])].sort();
-          const hiddenEntities = [...new Set(draft.hidden_entities || [])].sort();
-          if (hiddenSections.length) settings.hidden_sections = hiddenSections;
-          else delete settings.hidden_sections;
-          if (hiddenDevices.length) settings.hidden_devices = hiddenDevices;
-          else delete settings.hidden_devices;
-          if (hiddenEntities.length) settings.hidden_entities = hiddenEntities;
-          else delete settings.hidden_entities;
-          if (draft.show_entity_ids) settings.show_entity_ids = true;
-          else delete settings.show_entity_ids;
-          const deviceIds = new Set(this._configurableDevices(hub).map(({device}) => device.id));
-          const deviceOrder = [...new Set(draft.device_order || [])].filter(id => deviceIds.has(id));
-          for (const id of deviceIds) if (!deviceOrder.includes(id)) deviceOrder.push(id);
-          if (deviceOrder.length) settings.device_order = deviceOrder;
-          else delete settings.device_order;
-          delete settings.section_order;
-          if (sectionFlow(draft.section_flow) === "vertical") settings.section_flow = "vertical";
-          else delete settings.section_flow;
-          delete settings.device_configs;
-          return [hub, settings];
-        }));
+        const hub = this._editorHub;
+        const draft = this._editorDrafts[hub];
+        const settings = {...this._hubSettings(hub)};
+        const hiddenSections = draft.hidden_sections?.includes("history") ? ["history"] : [];
+        const hiddenDevices = [...new Set(draft.hidden_devices || [])].sort();
+        const hiddenEntities = [...new Set(draft.hidden_entities || [])].sort();
+        const historyEntityIds = new Set(
+          this._configurableHistoryItems(hub).map(({entry}) => entry.entity_id),
+        );
+        const hiddenHistoryEntities = [...new Set(draft.hidden_history_entities || [])]
+          .filter(id => historyEntityIds.has(id))
+          .sort();
+        if (hiddenSections.length) settings.hidden_sections = hiddenSections;
+        else delete settings.hidden_sections;
+        if (hiddenDevices.length) settings.hidden_devices = hiddenDevices;
+        else delete settings.hidden_devices;
+        if (hiddenEntities.length) settings.hidden_entities = hiddenEntities;
+        else delete settings.hidden_entities;
+        if (hiddenHistoryEntities.length) settings.hidden_history_entities = hiddenHistoryEntities;
+        else delete settings.hidden_history_entities;
+        if (draft.show_entity_ids) settings.show_entity_ids = true;
+        else delete settings.show_entity_ids;
+        const deviceIds = new Set(this._configurableDevices(hub).map(({device}) => device.id));
+        const deviceOrder = [...new Set(draft.device_order || [])].filter(id => deviceIds.has(id));
+        for (const id of deviceIds) if (!deviceOrder.includes(id)) deviceOrder.push(id);
+        if (deviceOrder.length) settings.device_order = deviceOrder;
+        else delete settings.device_order;
+        const historyOrder = [...new Set(draft.history_order || [])]
+          .filter(id => historyEntityIds.has(id));
+        for (const id of historyEntityIds) if (!historyOrder.includes(id)) historyOrder.push(id);
+        if (historyOrder.length) settings.history_order = historyOrder;
+        else delete settings.history_order;
+        delete settings.history_grouped;
+        if (["ungrouped", "room"].includes(draft.history_group_by)) {
+          settings.history_group_by = draft.history_group_by;
+        } else delete settings.history_group_by;
+        delete settings.section_order;
+        if (sectionFlow(draft.section_flow) === "vertical") settings.section_flow = "vertical";
+        else delete settings.section_flow;
+        if (draft.group_by === "type") settings.group_by = "type";
+        else delete settings.group_by;
+        delete settings.device_configs;
+        const configs = {[hub]:settings};
         await this._hass.callWS({
           type:"wiser/panel/configure",
           panel_id:this._config.panel_id,
@@ -1081,10 +1234,55 @@
       }
     }
 
+    async _toggleGrouping() {
+      if (this._savingGrouping
+        || !this._hass?.user?.is_admin
+        || !this._config?.panel_id
+        || !this._hub) return;
+      const hub = this._hub;
+      const currentGroup = this._activeRoom();
+      const currentDeviceIds = new Set(currentGroup?.deviceIds || []);
+      const settings = {...this._hubSettings(hub)};
+      const groupBy = settings.group_by === "type" ? "room" : "type";
+      if (groupBy === "type") settings.group_by = "type";
+      else delete settings.group_by;
+      const configs = {[hub]:settings};
+      this._savingGrouping = true;
+      this._renderSoon();
+      try {
+        await this._hass.callWS({
+          type:"wiser/panel/configure",
+          panel_id:this._config.panel_id,
+          configs,
+        });
+        this._config = {
+          ...this._config,
+          card_configs:{...this._config.card_configs, ...configs},
+        };
+        this._configFingerprint = JSON.stringify(this._config);
+        if (this._hub === hub) {
+          const nextGroup = this._rooms(hub, groupBy).find(group => (
+            group.deviceIds.some(deviceId => currentDeviceIds.has(deviceId))
+          ));
+          this._room = nextGroup?.key || null;
+          this._tabScrollPositions.delete(`main-rooms:${hub}`);
+          this._syncRoom();
+          this._query = "";
+          this._loadHistory();
+        }
+        this._error = "";
+      } catch (error) {
+        this._error = this._t("panel.settings_save_error", {error:error.message || error});
+      } finally {
+        this._savingGrouping = false;
+        this._renderSoon();
+      }
+    }
+
     _editorHubMarkup(hub, index) {
       const draft = this._editorDrafts?.[hub];
       if (!draft) return "";
-      const rooms = this._rooms(hub);
+      const rooms = this._rooms(hub, draft.group_by);
       const configuredRoom = this._editorRooms?.[hub];
       const activeRoom = rooms.some(room => room.key === configuredRoom)
         ? configuredRoom
@@ -1094,11 +1292,12 @@
       const roomDeviceIds = new Set(room?.deviceIds || []);
       const hiddenDevices = new Set(draft.hidden_devices || []);
       const hiddenEntities = new Set(draft.hidden_entities || []);
+      const hiddenHistoryEntities = new Set(draft.hidden_history_entities || []);
       const hiddenSections = new Set(draft.hidden_sections || []);
       const roomTabs = rooms.length ? this._tabScroller(`<nav
         class="editor-hub-tabs editor-room-tabs"
         role="tablist"
-        aria-label="${esc(this._t("panel.wiser_rooms"))}"
+        aria-label="${esc(this._t(draft.group_by === "type" ? "panel.device_types" : "panel.wiser_rooms"))}"
       >${rooms.map((item, roomIndex) => `<button
         type="button"
         id="editor-room-tab-${index}-${roomIndex}"
@@ -1110,10 +1309,91 @@
         data-hub="${esc(hub)}"
         data-room="${esc(item.key)}"
       >${esc(item.name)}</button>`).join("")}</nav>`, "editor-tab-scroll editor-room-tab-scroll underlined-tab-scroll", `editor-rooms:${hub}`) : "";
-      const deviceSections = this._sortDeviceItems(this._configurableDevices(hub), draft.device_order)
-        .filter(({device}) => roomDeviceIds.has(device.id))
+      const roomDeviceItems = this._sortDeviceItems(
+        this._configurableDevices(hub),
+        draft.device_order,
+      ).filter(({device}) => roomDeviceIds.has(device.id));
+      const historyItems = this._sortHistoryItems(
+        this._configurableHistoryItems(hub),
+        draft.history_order,
+      ).filter(({entry}) => roomDeviceIds.has(entry.device_id));
+      const historyRowMarkup = ({entry, state}) => {
+        const device = this._devices.find(item => item.id === entry.device_id);
+        const deviceLabel = device ? this._deviceDisplayName(device, draft.group_by, hub) : "";
+        const name = entityName(state, entry, this._hass);
+        return `<div
+          class="history-visibility-row"
+          data-history-entity="${esc(entry.entity_id)}"
+          data-hub="${esc(hub)}"
+        >
+          <ha-icon class="history-drag-handle" icon="mdi:drag-vertical" draggable="true"></ha-icon>
+          <ha-icon class="history-row-icon" icon="mdi:chart-line"></ha-icon>
+          <span>
+            ${esc(deviceLabel ? `${deviceLabel} · ${name}` : name)}
+            <small>${esc(entry.entity_id)}</small>
+          </span>
+          <ha-switch
+            data-action="visibility-history-entity"
+            data-hub="${esc(hub)}"
+            data-value="${esc(entry.entity_id)}"
+            aria-label="${esc(name)}"
+            ${hiddenHistoryEntities.has(entry.entity_id) ? "" : "checked"}
+          ></ha-switch>
+        </div>`;
+      };
+      let historyRows;
+      if (draft.group_by === "type" && draft.history_group_by !== "ungrouped") {
+        const groups = new Map();
+        for (const item of historyItems) {
+          const label = this._historyGroupLabel(item, draft.history_group_by, hub);
+          if (!groups.has(label)) groups.set(label, []);
+          groups.get(label).push(item);
+        }
+        historyRows = Array.from(groups, ([label, items]) => {
+          const enabled = items.filter(({entry}) => !hiddenHistoryEntities.has(entry.entity_id)).length;
+          const collapseKey = JSON.stringify([hub, activeRoom, draft.history_group_by, label]);
+          const expanded = this._expandedEditorHistoryGroups.has(collapseKey);
+          return `<section
+            class="history-visibility-subsection"
+            data-history-group="${esc(label)}"
+            data-hub="${esc(hub)}"
+          >
+            <h4
+              data-action="editor-history-group"
+              data-history-collapse-key="${esc(collapseKey)}"
+            >
+              <ha-icon class="history-group-drag-handle" icon="mdi:drag-vertical" draggable="true"></ha-icon>
+              <span>${esc(label)}</span>
+              <small>${enabled} / ${items.length}</small>
+              <ha-switch
+                data-action="visibility-history-group"
+                data-hub="${esc(hub)}"
+                aria-label="${esc(label)}"
+                ${enabled ? "checked" : ""}
+              ></ha-switch>
+              <button
+                type="button"
+                class="history-group-collapse"
+                aria-expanded="${expanded}"
+                aria-label="${esc(`${this._t(expanded ? "common.collapse" : "common.expand")} ${label}`)}"
+              ><ha-icon icon="mdi:chevron-${expanded ? "up" : "down"}"></ha-icon></button>
+            </h4>
+            <div
+              class="history-visibility-subsection-body"
+              data-hub="${esc(hub)}"
+              ${expanded ? "" : "hidden"}
+            >
+              ${items.map(historyRowMarkup).join("")}
+            </div>
+          </section>`;
+        }).join("");
+      } else {
+        historyRows = historyItems.map(historyRowMarkup).join("");
+      }
+      const deviceSections = roomDeviceItems
         .map(({device, items}) => {
-          const deviceName = this._deviceName(device);
+          const deviceName = this._deviceDisplayName(device, draft.group_by, hub);
+          const deviceMetadata = this._deviceMetadata(device, draft.group_by, hub).join(" · ");
           const rows = items.map(({entry, state}) => `<ha-checkbox
             class="visibility-row entity-visibility-row"
             data-action="visibility-entity"
@@ -1140,7 +1420,7 @@
               <ha-icon class="entity-section-icon" icon="mdi:devices"></ha-icon>
               <span class="device-config-name">
                 ${esc(deviceName)}
-                <small>${esc(device.model || "")}</small>
+                <small>${esc(deviceMetadata)}</small>
               </span>
               <small>${items.length} ${this._t(pluralKey("panel.entity", items.length, this._hass))}</small>
               <ha-switch
@@ -1160,10 +1440,13 @@
         id="editor-hub-panel-${index}"
         class="hub-editor"
         data-hub="${esc(hub)}"
-        role="tabpanel"
-        aria-labelledby="editor-hub-tab-${index}"
-        ${hub === this._editorHub ? "" : "hidden"}
       >
+        <div class="standalone-section-toggle grouping-setting">
+          <ha-icon icon="mdi:shape-outline"></ha-icon>
+          <span>${this._t("panel.group_by")}</span>
+          <ha-button-toggle-group class="grouping-options" data-hub="${esc(hub)}" size="s" no-wrap
+            aria-label="${esc(this._t("panel.group_by"))}"></ha-button-toggle-group>
+        </div>
         ${roomTabs}
         <h2>${esc(room?.name || hub)}</h2>
         <p>${this._t("panel.room_settings_description", {room:room?.name || hub})}</p>
@@ -1181,12 +1464,29 @@
         </div>
         <section>
           <h3>${this._t("panel.section_visibility")}</h3>
-          <div class="standalone-section-toggle">
-            <ha-icon icon="mdi:chart-line"></ha-icon>
-            <span>${this._t("panel.history_section")}</span>
-            <ha-switch data-action="visibility-section" data-hub="${esc(hub)}" data-value="history"
-              aria-label="${esc(this._t("panel.history_section"))}" ${hiddenSections.has("history") ? "" : "checked"}></ha-switch>
-          </div>
+          <ha-expansion-panel class="entity-visibility-section history-visibility-section" outlined>
+            <div class="entity-section-header" slot="header" role="heading" aria-level="3">
+              <ha-icon class="entity-section-icon" icon="mdi:chart-line"></ha-icon>
+              <span>${this._t("panel.history_section")}</span>
+              <small>${historyItems.length} ${this._t(pluralKey("panel.chart", historyItems.length, this._hass))}</small>
+              <ha-switch data-action="visibility-section" data-hub="${esc(hub)}" data-value="history"
+                aria-label="${esc(this._t("panel.history_section"))}" ${hiddenSections.has("history") ? "" : "checked"}></ha-switch>
+            </div>
+            <div class="history-visibility-list" data-hub="${esc(hub)}">
+              ${draft.group_by === "type" ? `<div class="history-group-by-setting">
+                <ha-icon icon="mdi:shape-outline"></ha-icon>
+                <span>${this._t("panel.group_by")}</span>
+                <ha-button-toggle-group
+                  class="history-grouping-options"
+                  data-hub="${esc(hub)}"
+                  size="s"
+                  no-wrap
+                  aria-label="${esc(this._t("panel.group_by"))}"
+                ></ha-button-toggle-group>
+              </div>` : ""}
+              ${historyRows || `<p class="device-config-empty">${this._t("panel.no_history_entities")}</p>`}
+            </div>
+          </ha-expansion-panel>
         </section>
         <section>
           <h3>${this._t("panel.device_configuration")}</h3>
@@ -1199,24 +1499,9 @@
 
     _editorMarkup() {
       if (!this._editorDrafts) return "";
-      const hubs = this._config.hubs || [];
-      const hubTabs = hubs.length > 1 ? this._tabScroller(`<nav class="editor-hub-tabs" role="tablist" aria-label="${esc(this._t("panel.wiser_hubs"))}">
-        ${hubs.map((hub, index) => `<button
-          type="button"
-          id="editor-hub-tab-${index}"
-          class="editor-hub-tab"
-          role="tab"
-          aria-controls="editor-hub-panel-${index}"
-          aria-selected="${hub === this._editorHub}"
-          tabindex="${hub === this._editorHub ? 0 : -1}"
-          data-action="editor-hub"
-          data-hub="${esc(hub)}"
-        >${esc(hub)}</button>`).join("")}
-      </nav>`, "editor-tab-scroll underlined-tab-scroll", "editor-hubs") : "";
-      const hubEditors = hubs.map((hub, index) => this._editorHubMarkup(hub, index)).join("");
+      const hubEditor = this._editorHubMarkup(this._editorHub, 0);
       return `<div class="config-editor">
-          ${hubTabs}
-          ${hubEditors}
+          ${hubEditor}
           <p class="editor-error" role="alert">${esc(this._editorError)}</p>
         </div>
         <div class="dialog-actions" id="editor-actions" slot="footer">
@@ -1233,10 +1518,11 @@
     _renderEditor() {
       const dialog = this.shadowRoot.querySelector?.("#config-dialog");
       if (!dialog || !this._editorOpen || !this._editorDrafts) return;
+      const editorTitle = this._t("panel.settings_title", {hub:this._editorHub});
       dialog.innerHTML = this._editorMarkup();
-      dialog.setAttribute("aria-label", this._t("panel.settings"));
-      dialog.setAttribute("header-title", this._t("panel.settings"));
-      dialog.heading = this._t("panel.settings");
+      dialog.setAttribute("aria-label", editorTitle);
+      dialog.setAttribute("header-title", editorTitle);
+      dialog.heading = editorTitle;
       for (const checkbox of dialog.querySelectorAll?.("ha-checkbox[data-action]") || []) {
         checkbox.checked = checkbox.hasAttribute("checked");
       }
@@ -1266,6 +1552,43 @@
           toggle.active = value;
         });
       }
+      for (const toggle of dialog.querySelectorAll?.("ha-button-toggle-group.grouping-options") || []) {
+        const hub = toggle.dataset.hub;
+        const draft = this._editorDrafts?.[hub];
+        toggle.buttons = [
+          {label:this._t("panel.group_rooms"), value:"room"},
+          {label:this._t("panel.group_type"), value:"type"},
+        ];
+        toggle.active = draft?.group_by || "room";
+        toggle.addEventListener("value-changed", event => {
+          const value = event.detail?.value;
+          if (!draft || !["room", "type"].includes(value) || draft.group_by === value) return;
+          draft.group_by = value;
+          this._editorRooms[hub] = this._rooms(hub, value)[0]?.key || null;
+          this._renderEditor();
+        });
+      }
+      for (const toggle of dialog.querySelectorAll?.("ha-button-toggle-group.history-grouping-options") || []) {
+        const hub = toggle.dataset.hub;
+        const draft = this._editorDrafts?.[hub];
+        toggle.buttons = [
+          {label:this._t("panel.group_ungrouped"), value:"ungrouped"},
+          {label:this._t("panel.room_one"), value:"room"},
+          {label:this._t("panel.type_one"), value:"type"},
+        ];
+        toggle.active = draft?.history_group_by || "type";
+        toggle.addEventListener("value-changed", event => {
+          const value = event.detail?.value;
+          if (!draft || !["ungrouped", "room", "type"].includes(value)
+            || draft.history_group_by === value) return;
+          draft.history_group_by = value;
+          this._renderEditor();
+          const panel = Array.from(this.shadowRoot.querySelectorAll?.(
+            "#config-dialog .hub-editor .history-visibility-section",
+          ) || []).find(candidate => candidate.closest?.(".hub-editor")?.dataset.hub === hub);
+          if (panel) panel.expanded = true;
+        });
+      }
       for (const panel of dialog.querySelectorAll?.("ha-expansion-panel.entity-visibility-section") || []) {
         panel.expanded = false;
       }
@@ -1276,24 +1599,9 @@
       this._hydrateTabScrollers(dialog);
     }
 
-    _selectEditorHub(hub, focus = false) {
-      if (!this._editorOpen || !this._config?.hubs?.includes(hub)) return;
-      this._editorHub = hub;
-      for (const tab of this.shadowRoot.querySelectorAll?.('[data-action="editor-hub"]') || []) {
-        const selected = tab.dataset.hub === hub;
-        tab.setAttribute("aria-selected", String(selected));
-        tab.tabIndex = selected ? 0 : -1;
-        if (selected && focus) tab.focus({preventScroll:true});
-      }
-      for (const editor of this.shadowRoot.querySelectorAll?.(".hub-editor") || []) {
-        editor.hidden = editor.dataset.hub !== hub;
-      }
-      const container = this.shadowRoot.querySelector?.(".config-editor");
-      if (container) container.scrollTop = 0;
-    }
-
     _selectEditorRoom(hub, room, focus = false) {
-      if (!this._editorOpen || !this._rooms(hub).some(item => item.key === room)) return;
+      const groupBy = this._editorDrafts?.[hub]?.group_by;
+      if (!this._editorOpen || !this._rooms(hub, groupBy).some(item => item.key === room)) return;
       this._editorRooms[hub] = room;
       this._renderEditor();
       if (focus) {
@@ -1400,6 +1708,194 @@
       this._draggedDevice = null;
       for (const row of this.shadowRoot.querySelectorAll?.(".device-visibility-section") || []) {
         row.classList.remove("dragging", "drop-before", "drop-after");
+      }
+    }
+
+    _updateEditorHistoryOrder(hub, visibleOrder) {
+      const draft = this._editorDrafts?.[hub];
+      if (!draft) return false;
+      const allIds = this._configurableHistoryItems(hub).map(({entry}) => entry.entity_id);
+      const configured = [...new Set(draft.history_order || [])].filter(id => allIds.includes(id));
+      for (const id of allIds) if (!configured.includes(id)) configured.push(id);
+      const visibleIds = new Set(visibleOrder);
+      let visibleIndex = 0;
+      draft.history_order = configured.map(id => (
+        visibleIds.has(id) ? visibleOrder[visibleIndex++] : id
+      ));
+      return true;
+    }
+
+    _applyEditorHistoryOrder(hub, visibleOrder, targetContainer = null) {
+      const dialog = this.shadowRoot.querySelector?.("#config-dialog");
+      const container = Array.from(dialog?.querySelectorAll?.(".history-visibility-list") || [])
+        .find(candidate => candidate.dataset.hub === hub);
+      if (!container || !this._updateEditorHistoryOrder(hub, visibleOrder)) return;
+      const rows = new Map(Array.from(
+        container.querySelectorAll?.(".history-visibility-row") || [],
+      ).map(row => [row.dataset.historyEntity, row]));
+      for (const id of visibleOrder) (targetContainer || container).append(rows.get(id));
+    }
+
+    _historyDragStart(event) {
+      const handle = event.target.closest?.(".history-drag-handle");
+      const row = handle?.closest?.(".history-visibility-row");
+      if (!row) return;
+      this._draggedHistoryEntity = {
+        hub:row.dataset.hub,
+        entity:row.dataset.historyEntity,
+        container:row.parentElement,
+      };
+      row.classList.add("dragging");
+      if (event.dataTransfer) {
+        event.dataTransfer.effectAllowed = "move";
+        event.dataTransfer.setData("text/plain", row.dataset.historyEntity);
+      }
+    }
+
+    _historyDropPosition(event) {
+      const dragged = this._draggedHistoryEntity;
+      if (!dragged) return null;
+      const directRow = event.target.closest?.(".history-visibility-row");
+      const container = dragged.container;
+      if (!container || container.dataset.hub !== dragged.hub) return null;
+      if (directRow && directRow.parentElement !== container) return null;
+      const rows = Array.from(container.querySelectorAll(".history-visibility-row"))
+        .filter(row => row.dataset.historyEntity !== dragged.entity);
+      if (!rows.length) return {container, row:null, after:false};
+      if (directRow && directRow.dataset.historyEntity !== dragged.entity) {
+        const rect = directRow.getBoundingClientRect();
+        return {container, row:directRow, after:event.clientY >= rect.top + rect.height / 2};
+      }
+      const nextRow = rows.find(row => {
+        const rect = row.getBoundingClientRect();
+        return event.clientY < rect.top + rect.height / 2;
+      });
+      return nextRow
+        ? {container, row:nextRow, after:false}
+        : {container, row:rows.at(-1), after:true};
+    }
+
+    _historyDragOver(event) {
+      const position = this._historyDropPosition(event);
+      if (!position) return;
+      event.preventDefault();
+      for (const candidate of position.container.querySelectorAll(".history-visibility-row")) {
+        candidate.classList.remove("drop-before", "drop-after");
+      }
+      position.row?.classList.add(position.after ? "drop-after" : "drop-before");
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+    }
+
+    _historyDrop(event) {
+      const dragged = this._draggedHistoryEntity;
+      const position = this._historyDropPosition(event);
+      if (!dragged || !position) return;
+      event.preventDefault();
+      if (!position.row) {
+        this._clearHistoryDrag();
+        return;
+      }
+      const visibleOrder = Array.from(position.container.querySelectorAll(".history-visibility-row"))
+        .map(candidate => candidate.dataset.historyEntity)
+        .filter(entity => entity !== dragged.entity);
+      const targetIndex = visibleOrder.indexOf(position.row.dataset.historyEntity);
+      visibleOrder.splice(Math.max(0, targetIndex + (position.after ? 1 : 0)), 0, dragged.entity);
+      const currentOrder = Array.from(
+        position.container.querySelectorAll(".history-visibility-row"),
+        candidate => candidate.dataset.historyEntity,
+      );
+      if (visibleOrder.some((entity, index) => entity !== currentOrder[index])) {
+        this._applyEditorHistoryOrder(dragged.hub, visibleOrder, position.container);
+      }
+      this._clearHistoryDrag();
+    }
+
+    _clearHistoryDrag() {
+      this._draggedHistoryEntity = null;
+      for (const row of this.shadowRoot.querySelectorAll?.(".history-visibility-row") || []) {
+        row.classList.remove("dragging", "drop-before", "drop-after");
+      }
+    }
+
+    _historyGroupDragStart(event) {
+      const handle = event.target.closest?.(".history-group-drag-handle");
+      const group = handle?.closest?.(".history-visibility-subsection");
+      if (!group) return;
+      this._draggedHistoryGroup = {
+        hub:group.dataset.hub,
+        group:group.dataset.historyGroup,
+        container:group.parentElement,
+      };
+      group.classList.add("dragging");
+      if (event.dataTransfer) {
+        event.dataTransfer.effectAllowed = "move";
+        event.dataTransfer.setData("text/plain", group.dataset.historyGroup);
+      }
+    }
+
+    _historyGroupDropPosition(event) {
+      const dragged = this._draggedHistoryGroup;
+      if (!dragged) return null;
+      const directGroup = event.target.closest?.(".history-visibility-subsection");
+      const container = dragged.container;
+      if (!container || container.dataset.hub !== dragged.hub) return null;
+      if (directGroup && directGroup.parentElement !== container) return null;
+      const groups = Array.from(container.querySelectorAll(":scope > .history-visibility-subsection"))
+        .filter(group => group.dataset.historyGroup !== dragged.group);
+      if (!groups.length) return {container, group:null, after:false};
+      if (directGroup && directGroup.dataset.historyGroup !== dragged.group) {
+        const rect = directGroup.getBoundingClientRect();
+        return {container, group:directGroup, after:event.clientY >= rect.top + rect.height / 2};
+      }
+      const nextGroup = groups.find(group => {
+        const rect = group.getBoundingClientRect();
+        return event.clientY < rect.top + rect.height / 2;
+      });
+      return nextGroup
+        ? {container, group:nextGroup, after:false}
+        : {container, group:groups.at(-1), after:true};
+    }
+
+    _historyGroupDragOver(event) {
+      const position = this._historyGroupDropPosition(event);
+      if (!position) return;
+      event.preventDefault();
+      for (const candidate of position.container.querySelectorAll(":scope > .history-visibility-subsection")) {
+        candidate.classList.remove("drop-before", "drop-after");
+      }
+      position.group?.classList.add(position.after ? "drop-after" : "drop-before");
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+    }
+
+    _historyGroupDrop(event) {
+      const dragged = this._draggedHistoryGroup;
+      const position = this._historyGroupDropPosition(event);
+      if (!dragged || !position) return;
+      event.preventDefault();
+      if (!position.group) {
+        this._clearHistoryGroupDrag();
+        return;
+      }
+      const groups = new Map(Array.from(
+        position.container.querySelectorAll(":scope > .history-visibility-subsection"),
+      ).map(group => [group.dataset.historyGroup, group]));
+      const groupOrder = [...groups.keys()].filter(group => group !== dragged.group);
+      const targetIndex = groupOrder.indexOf(position.group.dataset.historyGroup);
+      groupOrder.splice(Math.max(0, targetIndex + (position.after ? 1 : 0)), 0, dragged.group);
+      const visibleOrder = groupOrder.flatMap(group => Array.from(
+        groups.get(group).querySelectorAll(".history-visibility-row"),
+        row => row.dataset.historyEntity,
+      ));
+      if (this._updateEditorHistoryOrder(dragged.hub, visibleOrder)) {
+        for (const group of groupOrder) position.container.append(groups.get(group));
+      }
+      this._clearHistoryGroupDrag();
+    }
+
+    _clearHistoryGroupDrag() {
+      this._draggedHistoryGroup = null;
+      for (const group of this.shadowRoot.querySelectorAll?.(".history-visibility-subsection") || []) {
+        group.classList.remove("dragging", "drop-before", "drop-after");
       }
     }
 
@@ -1542,47 +2038,55 @@
       </article>`;
     }
 
-    _charts() {
-      const candidates = this._chartEntities();
-      if (!candidates.length) return "";
-      return `<details class="charts-section" open>
-        <summary class="section-heading">
-          <div>
-            <span class="eyebrow">${this._t("panel.last_24_hours")}</span>
-            <h2>${this._t("panel.at_a_glance")}</h2>
-          </div>
-          <ha-icon class="chevron" icon="mdi:chevron-down"></ha-icon>
-        </summary>
-        <button
-          class="refresh"
-          data-action="history"
-          aria-label="${esc(this._t("common.refresh"))}"
-          title="${esc(this._t("common.refresh"))}"
-        >
-          <ha-icon icon="mdi:refresh"></ha-icon>
-        </button>
-        <div class="charts">${candidates.map(({entry, state}, index) => {
-          const history = [...(this._history.get(entry.entity_id) || [])];
-          if (numeric(state)) history.push({value:Number(state.state),time:Date.now()});
-          const sampled = history.length > 96
-            ? history.filter((_, item) => (
-              item % Math.ceil(history.length / 96) === 0
-              || item === history.length - 1
-            ))
-            : history;
-          const graph = chartPoints(sampled);
-          const minimum = graph.min === null
-            ? this._t(this._historyLoading ? "common.loading" : "common.no_history")
-            : this._formatHistoryValue(state, graph.min);
-          const maximum = graph.max === null
-            ? ""
-            : this._formatHistoryValue(state, graph.max);
-          return `<article class="chart-card chart-${index % 4}">
+    _chartPresentation(entry, state) {
+      const entityLabel = entityName(state, entry, this._hass);
+      const device = this._devices.find(item => item.id === entry.device_id);
+      if (!device) return {title:entityLabel, subtitle:""};
+      if (this._hubSettings().group_by !== "type") {
+        return {
+          title:this._isRoomDevice(device) ? entityLabel : `${this._deviceName(device)} · ${entityLabel}`,
+          subtitle:"",
+        };
+      }
+      const subtitle = this._areaName(device.area_id) || this._t("panel.unassigned");
+      return {title:entityLabel, subtitle};
+    }
+
+    _historyGroupLabel({entry, state}, groupBy = "type", hub = this._hub) {
+      if (groupBy !== "room") return entityName(state, entry, this._hass);
+      const device = this._devices.find(item => item.id === entry.device_id);
+      return this._areaName(device?.area_id) || this._t("panel.unassigned");
+    }
+
+    _chartCard({entry, state}, index) {
+      const presentation = this._chartPresentation(entry, state);
+      const accessibleName = presentation.subtitle
+        ? `${presentation.title} (${presentation.subtitle})`
+        : presentation.title;
+      const history = [...(this._history.get(entry.entity_id) || [])];
+      if (numeric(state)) history.push({value:Number(state.state),time:Date.now()});
+      const sampled = history.length > 96
+        ? history.filter((_, item) => (
+          item % Math.ceil(history.length / 96) === 0
+          || item === history.length - 1
+        ))
+        : history;
+      const graph = chartPoints(sampled);
+      const minimum = graph.min === null
+        ? this._t(this._historyLoading ? "common.loading" : "common.no_history")
+        : this._formatHistoryValue(state, graph.min);
+      const maximum = graph.max === null
+        ? ""
+        : this._formatHistoryValue(state, graph.max);
+      return `<article class="chart-card chart-${index % 4}">
             <div class="chart-title">
-              <span>
+              <div class="chart-label">
                 <ha-state-icon data-state-icon="${esc(entry.entity_id)}"></ha-state-icon>
-                ${esc(entityName(state, entry, this._hass))}
-              </span>
+                <span class="chart-copy">
+                  <span class="chart-name">${esc(presentation.title)}</span>
+                  ${presentation.subtitle ? `<small>${esc(presentation.subtitle)}</small>` : ""}
+                </span>
+              </div>
               <strong>
                 <state-display data-state-display="${esc(entry.entity_id)}"></state-display>
               </strong>
@@ -1591,7 +2095,7 @@
               viewBox="0 0 300 86"
               preserveAspectRatio="none"
               role="img"
-              aria-label="${esc(this._t("panel.chart_history", {name:entityName(state, entry, this._hass)}))}"
+              aria-label="${esc(this._t("panel.chart_history", {name:accessibleName}))}"
             >
               <defs>
                 <linearGradient id="fill-${index}" x1="0" y1="0" x2="0" y2="1">
@@ -1611,13 +2115,59 @@
               <span>${maximum}</span>
             </div>
           </article>`;
-        }).join("")}</div>
+    }
+
+    _charts() {
+      const candidates = this._chartEntities();
+      if (!candidates.length) return "";
+      const historyGrouping = this._historyGrouping();
+      const grouped = this._hubSettings().group_by === "type"
+        && historyGrouping !== "ungrouped";
+      let chartMarkup;
+      if (grouped) {
+        const groups = new Map();
+        for (const item of candidates) {
+          const label = this._historyGroupLabel(
+            item,
+            historyGrouping,
+          );
+          if (!groups.has(label)) groups.set(label, []);
+          groups.get(label).push(item);
+        }
+        let index = 0;
+        chartMarkup = Array.from(groups, ([label, items]) => `<section class="chart-subsection">
+          <h3>${esc(label)}</h3>
+          <div class="charts">${items.map(item => this._chartCard(item, index++)).join("")}</div>
+        </section>`).join("");
+      } else {
+        chartMarkup = `<div class="charts">${candidates.map((item, index) => (
+          this._chartCard(item, index)
+        )).join("")}</div>`;
+      }
+      return `<details class="charts-section" open>
+        <summary class="section-heading">
+          <div>
+            <span class="eyebrow">${this._t("panel.last_24_hours")}</span>
+            <h2>${this._t("panel.at_a_glance")}</h2>
+          </div>
+          <ha-icon class="chevron" icon="mdi:chevron-down"></ha-icon>
+        </summary>
+        <button
+          class="refresh"
+          data-action="history"
+          aria-label="${esc(this._t("common.refresh"))}"
+          title="${esc(this._t("common.refresh"))}"
+        >
+          <ha-icon icon="mdi:refresh"></ha-icon>
+        </button>
+        ${chartMarkup}
       </details>`;
     }
 
     _groups(entities) {
       const settings = this._hubSettings();
-      const grouped = new Map(this._panelDevices().map(device => [device.id, {device, items:[]}]))
+      const panelDevices = this._panelDevices();
+      const grouped = new Map(panelDevices.map(device => [device.id, {device, items:[]}]))
       for (const item of entities) grouped.get(item.entry.device_id)?.items.push(item);
       const collator = new Intl.Collator(languageFor(this._hass), {sensitivity:"base"});
       const renderedGroups = this._sortDeviceItems(
@@ -1627,6 +2177,7 @@
       )
         .map(({device, items}, order) => {
         const offline = items.filter(({state}) => unavailable(state)).length;
+        const deviceMetadata = this._deviceMetadata(device, settings.group_by, this._hub);
         const itemMarkup = items
           .sort((a, b) => (
             entityName(a.state, a.entry, this._hass)
@@ -1643,10 +2194,10 @@
           <summary>
             <span class="group-icon"><ha-icon icon="mdi:devices"></ha-icon></span>
             <span>
-              <strong>${esc(this._deviceName(device))}</strong>
+              <strong>${esc(this._deviceDisplayName(device, settings.group_by, this._hub))}</strong>
               <small>
-                ${esc([device.model, device.sw_version].filter(Boolean).join(" · "))}
-                ${device.model || device.sw_version ? " · " : ""}${items.length} ${this._t(pluralKey("panel.entity", items.length, this._hass))}
+                ${esc(deviceMetadata.join(" · "))}
+                ${deviceMetadata.length ? " · " : ""}${items.length} ${this._t(pluralKey("panel.entity", items.length, this._hass))}
                 ${offline ? ` · ${offline} ${this._t("panel.unavailable")}` : ""}
               </small>
             </span>
@@ -1678,7 +2229,8 @@
 
     _style() { return `<style>
       :host {
-        display: block;
+        display: flex;
+        flex-direction: column;
         height: 100%;
         min-width: 0;
         overflow: auto;
@@ -1689,6 +2241,66 @@
       }
       * {
         box-sizing: border-box;
+      }
+      header {
+        display: flex;
+        flex-shrink: 0;
+        align-items: center;
+        gap: 16px;
+        height: 64px;
+        padding: 0 16px;
+        color: var(--app-header-text-color);
+        background: var(--app-header-background-color);
+      }
+      header h1 {
+        flex: 0 0 auto;
+        margin: 0;
+        font-size: 20px;
+        font-weight: 400;
+      }
+      #menu, #settings {
+        flex-shrink: 0;
+        color: inherit;
+      }
+      #menu ha-icon, #settings ha-icon {
+        color: var(--app-header-text-color, var(--primary-text-color));
+      }
+      #settings[disabled] ha-icon {
+        color: var(--disabled-text-color);
+      }
+      #panel-content {
+        display: flex;
+        flex: 1 0 auto;
+        flex-direction: column;
+        width: 100%;
+        min-width: 0;
+      }
+      #hub-tabs {
+        display: flex;
+        flex: 1;
+        align-self: stretch;
+        min-width: 0;
+        margin-inline-start: 24px;
+        overflow-x: auto;
+      }
+      :host([nested]) header {
+        flex-basis: 56px;
+        height: 56px;
+      }
+      :host([nested]) #menu, :host([nested]) header h1 {
+        display: none;
+      }
+      :host([nested]) #hub-tabs {
+        margin-inline-start: 0;
+      }
+      :host([nested]) #settings {
+        display: none;
+      }
+      :host([nested][single-hub]) header {
+        display: none;
+      }
+      #hub-tabs[hidden] {
+        display: none;
       }
       button, select, input {
         font: inherit;
@@ -1702,6 +2314,7 @@
         opacity: .65;
       }
       .page {
+        width: 100%;
         max-width: 2400px;
         margin: 0 auto;
         padding: 24px clamp(14px,3vw,40px) 56px;
@@ -1788,8 +2401,28 @@
       .underlined-tab-scroll {
         border-bottom: 1px solid var(--divider-color);
       }
-      .main-hub-tab-scroll, .main-room-tab-scroll {
+      .main-room-tab-scroll {
+        flex: 1 1 auto;
+        min-width: 0;
+      }
+      .room-navigation {
+        display: flex;
+        align-items: stretch;
+        gap: 8px;
+        min-width: 0;
         margin-bottom: 18px;
+      }
+      .grouping-toggle {
+        display: inline-flex;
+        flex: 0 0 42px;
+        align-items: center;
+        justify-content: center;
+        width: 42px;
+        min-width: 42px;
+        height: 42px;
+        align-self: center;
+        color: var(--primary-text-color);
+        --ha-icon-button-size: 42px;
       }
       .tab-scroll-button {
         z-index: 1;
@@ -1823,9 +2456,8 @@
         display: flex;
         min-width: 0;
         overflow-x: auto;
-        scrollbar-width: none;
       }
-      .hub-tabs::-webkit-scrollbar, .room-tabs::-webkit-scrollbar, .editor-hub-tabs::-webkit-scrollbar {
+      .room-tabs::-webkit-scrollbar, .editor-hub-tabs::-webkit-scrollbar {
         display: none;
       }
       .hub-tab {
@@ -1835,16 +2467,35 @@
         border: 0;
         border-bottom: 2px solid transparent;
         color: var(--secondary-text-color);
+        font: inherit;
         background: transparent;
         cursor: pointer;
       }
       .hub-tab[aria-selected="true"] {
         border-bottom-color: currentColor;
-        color: var(--primary-color);
+        color: var(--app-header-text-color, var(--primary-text-color));
       }
       .hub-tab:focus-visible {
         outline: 2px solid currentColor;
         outline-offset: -4px;
+      }
+      @media (max-width: 600px) {
+        header {
+          gap: 8px;
+          padding: 0 8px;
+        }
+        #hub-tabs {
+          margin-inline-start: 0;
+        }
+        header h1 {
+          flex: 0 1 auto;
+          min-width: 0;
+          max-width: 30%;
+          font-size: 16px;
+        }
+        .hub-tab {
+          padding: 0 12px;
+        }
       }
       .room-tabs {
         display: flex;
@@ -2074,7 +2725,7 @@
       .standalone-section-toggle ha-icon {
         color: var(--primary-color);
       }
-      .entity-id-toggle, .section-flow-setting {
+      .grouping-setting, .entity-id-toggle, .section-flow-setting {
         margin-bottom: 24px;
       }
       .section-flow-options {
@@ -2150,6 +2801,120 @@
       }
       .entity-visibility-section .visibility-row + .visibility-row {
         border-top: 1px solid var(--divider-color);
+      }
+      .history-visibility-list {
+        border-top: 1px solid var(--divider-color);
+      }
+      .history-group-by-setting {
+        display: grid;
+        grid-template-columns: auto minmax(0,1fr) auto;
+        align-items: center;
+        gap: 12px;
+        padding: 10px 14px;
+        border-bottom: 1px solid var(--divider-color);
+        font-weight: 500;
+      }
+      .history-group-by-setting > ha-icon {
+        color: var(--primary-color);
+      }
+      .history-visibility-subsection + .history-visibility-subsection {
+        border-top: 1px solid var(--divider-color);
+      }
+      .history-visibility-subsection > h4 {
+        display: grid;
+        grid-template-columns: auto minmax(0,1fr) auto auto auto;
+        align-items: center;
+        gap: 8px;
+        margin: 0;
+        padding: 10px 14px 8px;
+        color: var(--secondary-text-color);
+        font-size: 13px;
+        font-weight: 500;
+        cursor: pointer;
+      }
+      .history-visibility-subsection > h4 small {
+        color: var(--secondary-text-color);
+        font-size: 11px;
+        font-weight: 400;
+      }
+      .history-group-drag-handle {
+        color: var(--secondary-text-color);
+        cursor: grab;
+      }
+      .history-group-collapse {
+        display: grid;
+        place-items: center;
+        width: 36px;
+        height: 36px;
+        margin: -6px;
+        padding: 0;
+        border: 0;
+        border-radius: 50%;
+        background: transparent;
+        color: var(--secondary-text-color);
+        cursor: pointer;
+      }
+      .history-group-collapse:hover {
+        background: color-mix(in srgb, var(--secondary-text-color) 10%, transparent);
+      }
+      .history-visibility-subsection-body[hidden] {
+        display: none;
+      }
+      .history-visibility-subsection.dragging {
+        opacity: .45;
+      }
+      .history-visibility-subsection.dragging .history-group-drag-handle {
+        cursor: grabbing;
+      }
+      .history-visibility-subsection.drop-before {
+        box-shadow: inset 0 3px 0 var(--primary-color);
+      }
+      .history-visibility-subsection.drop-after {
+        box-shadow: inset 0 -3px 0 var(--primary-color);
+      }
+      .history-visibility-row {
+        display: grid;
+        grid-template-columns: auto auto minmax(0,1fr) auto;
+        align-items: center;
+        gap: 10px;
+        min-width: 0;
+        padding: 10px 14px;
+        transition: opacity .15s ease, box-shadow .15s ease;
+      }
+      .history-visibility-row + .history-visibility-row {
+        border-top: 1px solid var(--divider-color);
+      }
+      .history-visibility-row.dragging {
+        opacity: .45;
+      }
+      .history-visibility-row.drop-before {
+        box-shadow: inset 0 3px 0 var(--primary-color);
+      }
+      .history-visibility-row.drop-after {
+        box-shadow: inset 0 -3px 0 var(--primary-color);
+      }
+      .history-drag-handle {
+        color: var(--secondary-text-color);
+        cursor: grab;
+      }
+      .history-visibility-row.dragging .history-drag-handle {
+        cursor: grabbing;
+      }
+      .history-row-icon {
+        color: var(--primary-color);
+      }
+      .history-visibility-row > span {
+        min-width: 0;
+        overflow: hidden;
+      }
+      .history-visibility-row small {
+        display: block;
+        overflow: hidden;
+        margin-top: 2px;
+        color: var(--secondary-text-color);
+        font-size: 11px;
+        text-overflow: ellipsis;
+        white-space: nowrap;
       }
       .visibility-list {
         display: grid;
@@ -2273,6 +3038,15 @@
         grid-template-columns: repeat(3,minmax(0,1fr));
         gap: 14px;
       }
+      .chart-subsection + .chart-subsection {
+        margin-top: 24px;
+      }
+      .chart-subsection > h3 {
+        margin: 0 0 10px;
+        color: var(--secondary-text-color);
+        font-size: 15px;
+        font-weight: 500;
+      }
       .chart-card {
         padding: 16px;
         border: 1px solid var(--divider-color);
@@ -2292,20 +3066,30 @@
       }
       .chart-title {
         display: flex;
-        align-items: center;
+        align-items: flex-start;
         justify-content: space-between;
         gap: 12px;
         color: var(--primary-text-color);
       }
-      .chart-title>span {
-        display: flex;
-        align-items: center;
+      .chart-label {
+        display: grid;
+        grid-template-columns: auto minmax(0,1fr);
+        align-items: start;
         gap: 8px;
         min-width: 0;
         font-size: 13px;
       }
-      .chart-title>span ha-state-icon {
+      .chart-label ha-state-icon {
         color: currentColor;
+      }
+      .chart-copy, .chart-name, .chart-copy small {
+        display: block;
+        min-width: 0;
+      }
+      .chart-copy small {
+        margin-top: 2px;
+        color: var(--secondary-text-color);
+        font-size: 11px;
       }
       .chart-title strong {
         font-size: 20px;
@@ -2561,9 +3345,6 @@
           display: none;
         }
         .editor-version { max-width: 42%; }
-        .hub-tab {
-          padding: 0 12px;
-        }
         .metrics {
           grid-template-columns: repeat(2,minmax(0,1fr));
           gap: 8px;
@@ -2634,6 +3415,7 @@
       const sectionState = this._sectionState();
       const summary = this._summary();
       const hubs = this._config.hubs || [];
+      const groupBy = this._hubSettings().group_by === "type" ? "type" : "room";
       const rooms = this._rooms();
       const room = this._activeRoom();
       const alertCount = summary.offline.length + summary.batteries.length;
@@ -2641,7 +3423,7 @@
       if (!summary.disabledDevices.length) this._disabledDevicesOpen = false;
       if (!summary.disabled.length) this._disabledEntitiesOpen = false;
       const disabledDeviceLinks = summary.disabledDevices.map(device => {
-        const name = device.name_by_user || device.name || device.model || device.id;
+        const name = this._deviceDisplayName(device, groupBy, this._hub);
         return `<a
           class="detail-link"
           href="/config/devices/device/${encodeURIComponent(device.id)}"
@@ -2681,12 +3463,7 @@
       const heroActions = diagnosticsButton
         ? `<div class="hero-actions">${diagnosticsButton}</div>`
         : "";
-      const hubTabs = hubs.length > 1 ? this._tabScroller(`<nav
-        class="hub-tabs"
-        role="tablist"
-        aria-label="${esc(this._t("panel.wiser_hubs"))}"
-      >
-        ${hubs.map((name, index) => `<button
+      const hubTabs = hubs.map((name, index) => `<button
           type="button"
           id="hub-tab-${index}"
           class="hub-tab"
@@ -2696,8 +3473,7 @@
           tabindex="${name === this._hub ? 0 : -1}"
           data-action="hub"
           data-hub="${esc(name)}"
-        >${esc(name)}</button>`).join("")}
-      </nav>`, "main-hub-tab-scroll underlined-tab-scroll", "main-hubs") : "";
+        >${esc(name)}</button>`).join("");
       const activeHubIndex = Math.max(0, hubs.indexOf(this._hub));
       const hubPanelAttributes = hubs.length > 1
         ? ` role="tabpanel" aria-labelledby="hub-tab-${activeHubIndex}"`
@@ -2705,7 +3481,7 @@
       const roomTabs = rooms.length ? this._tabScroller(`<nav
         class="room-tabs"
         role="tablist"
-        aria-label="${esc(this._t("panel.wiser_rooms"))}"
+        aria-label="${esc(this._t(groupBy === "type" ? "panel.device_types" : "panel.wiser_rooms"))}"
       >
         ${rooms.map((item, index) => `<button
           type="button"
@@ -2719,6 +3495,22 @@
           data-room="${esc(item.key)}"
         >${esc(item.name)}</button>`).join("")}
       </nav>`, "main-room-tab-scroll", `main-rooms:${this._hub}`) : "";
+      const groupingToggleLabel = this._t(
+        groupBy === "type" ? "panel.group_by_rooms" : "panel.group_by_type",
+      );
+      const groupingToggle = this._hass.user?.is_admin && this._config?.panel_id
+        ? `<ha-icon-button
+            class="grouping-toggle"
+            data-action="toggle-grouping"
+            label="${esc(groupingToggleLabel)}"
+            aria-label="${esc(groupingToggleLabel)}"
+            title="${esc(groupingToggleLabel)}"
+            ${this._savingGrouping ? 'disabled aria-busy="true"' : ""}
+          ><ha-icon icon="${groupBy === "type" ? "mdi:home-group" : "mdi:shape-outline"}"></ha-icon></ha-icon-button>`
+        : "";
+      const roomNavigation = roomTabs || groupingToggle
+        ? `<div class="room-navigation">${roomTabs}${groupingToggle}</div>`
+        : "";
       const offlineAlert = summary.offline.length ? `<div class="alert-card error">
         <ha-icon icon="mdi:alert-circle-outline"></ha-icon>
         <span>
@@ -2841,9 +3633,21 @@
           </div>`;
 
       const panelContent = this.shadowRoot.querySelector?.("#panel-content") || this.shadowRoot;
+      const hubTabContainer = this.shadowRoot.querySelector?.("#hub-tabs");
+      if (hubs.length <= 1) this.setAttribute("single-hub", "");
+      else this.removeAttribute("single-hub");
+      if (hubTabContainer) {
+        hubTabContainer.hidden = hubs.length <= 1;
+        hubTabContainer.setAttribute("aria-label", this._t("panel.wiser_hubs"));
+        hubTabContainer.innerHTML = hubTabs;
+      }
+      this._localizeHeader();
+      const settingsButton = this.shadowRoot.querySelector?.("#settings");
+      if (settingsButton) {
+        settingsButton.disabled = !this._config?.panel_id;
+      }
       panelContent.innerHTML = `${this._style()}<div class="page">
-        ${hubTabs}
-        ${roomTabs}
+        ${roomNavigation}
         <div id="hub-panel-content" data-hub="${esc(this._hub)}" data-room="${esc(this._room || "")}"${hubPanelAttributes}>
         <section class="hero">
           <div class="hero-top">
@@ -2856,7 +3660,7 @@
           </div>
           <div class="metrics">
             <div class="metric">
-              <span class="metric-title">${this._t(pluralKey("panel.room", summary.rooms.length, this._hass))}</span>
+              <span class="metric-title">${this._t(pluralKey(groupBy === "type" ? "panel.type" : "panel.room", summary.rooms.length, this._hass))}</span>
               <strong>${summary.rooms.length}</strong>
             </div>
             ${deviceMetric}
@@ -2967,12 +3771,31 @@
         this._selectHub(target.dataset.hub);
       } else if (action === "room") {
         this._selectRoom(target.dataset.room);
+      } else if (action === "toggle-grouping") {
+        await this._toggleGrouping();
       } else if (action === "diagnostics") {
         await this._downloadDiagnostics();
-      } else if (action === "editor-hub") {
-        this._selectEditorHub(target.dataset.hub);
       } else if (action === "editor-room") {
         this._selectEditorRoom(target.dataset.hub, target.dataset.room);
+      } else if (action === "editor-history-group") {
+        const section = target.closest?.(".history-visibility-subsection");
+        const body = section?.querySelector?.(".history-visibility-subsection-body");
+        const key = target.dataset.historyCollapseKey;
+        if (!section || !body || !key) return;
+        const collapseButton = section.querySelector?.(".history-group-collapse");
+        const expanded = !this._expandedEditorHistoryGroups.has(key);
+        if (expanded) this._expandedEditorHistoryGroups.add(key);
+        else this._expandedEditorHistoryGroups.delete(key);
+        body.hidden = !expanded;
+        collapseButton?.setAttribute("aria-expanded", String(expanded));
+        collapseButton?.setAttribute(
+          "aria-label",
+          `${this._t(expanded ? "common.collapse" : "common.expand")} ${section.dataset.historyGroup}`,
+        );
+        collapseButton?.querySelector?.("ha-icon")?.setAttribute(
+          "icon",
+          `mdi:chevron-${expanded ? "up" : "down"}`,
+        );
       } else if (action === "editor-cancel") {
         this._closeEditor();
       } else if (action === "editor-save") {
@@ -3009,18 +3832,51 @@
         if (draft) draft.show_entity_ids = Boolean(target.checked);
         return;
       }
-      if (["visibility-section", "visibility-device", "visibility-entity"].includes(target.dataset.action)) {
+      if (target.dataset.action === "visibility-history-group") {
+        const draft = this._editorDrafts?.[target.dataset.hub];
+        const group = target.closest?.(".history-visibility-subsection");
+        if (!draft || !group) return;
+        const hidden = new Set(draft.hidden_history_entities || []);
+        for (const row of group.querySelectorAll?.(".history-visibility-row") || []) {
+          if (target.checked) hidden.delete(row.dataset.historyEntity);
+          else hidden.add(row.dataset.historyEntity);
+          const toggle = row.querySelector?.('[data-action="visibility-history-entity"]');
+          if (toggle) toggle.checked = Boolean(target.checked);
+        }
+        draft.hidden_history_entities = [...hidden];
+        const count = group.querySelector?.("h4 small");
+        if (count) {
+          const total = group.querySelectorAll?.(".history-visibility-row")?.length || 0;
+          count.textContent = `${target.checked ? total : 0} / ${total}`;
+        }
+        return;
+      }
+      if (["visibility-section", "visibility-device", "visibility-entity", "visibility-history-entity"].includes(target.dataset.action)) {
         const draft = this._editorDrafts?.[target.dataset.hub];
         if (!draft) return;
         const property = {
           "visibility-section":"hidden_sections",
           "visibility-device":"hidden_devices",
           "visibility-entity":"hidden_entities",
+          "visibility-history-entity":"hidden_history_entities",
         }[target.dataset.action];
         const hidden = new Set(draft[property] || []);
         if (target.checked) hidden.delete(target.dataset.value);
         else hidden.add(target.dataset.value);
         draft[property] = [...hidden];
+        if (target.dataset.action === "visibility-history-entity") {
+          const group = target.closest?.(".history-visibility-subsection");
+          if (group) {
+            const rows = Array.from(group.querySelectorAll?.(".history-visibility-row") || []);
+            const enabled = rows.filter(row => (
+              !hidden.has(row.dataset.historyEntity)
+            )).length;
+            const groupToggle = group.querySelector?.('[data-action="visibility-history-group"]');
+            if (groupToggle) groupToggle.checked = enabled > 0;
+            const count = group.querySelector?.("h4 small");
+            if (count) count.textContent = `${enabled} / ${rows.length}`;
+          }
+        }
         return;
       }
       if (!["select", "number"].includes(target.dataset.action)) return;

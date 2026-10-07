@@ -86,21 +86,42 @@ const root = path.resolve(__dirname, "..");
 
     const panel = page.locator("wiser-devices-panel");
     await panel.locator(".room-tab").first().waitFor();
+    assert.equal(await panel.locator("#panel-title").textContent(), "Wiser devices");
+    assert.equal(await panel.locator("#menu").getAttribute("aria-label"), "Toggle sidebar");
+    assert.equal(await panel.locator("#hub-tabs").getAttribute("aria-label"), "Wiser hubs");
+    assert.equal(await panel.locator("#settings").getAttribute("aria-label"), "Panel settings");
+    const homePageWidth = await panel.locator(".page").evaluate(element => (
+      element.getBoundingClientRect().width
+    ));
     assert.deepEqual(await panel.locator(".hub-tab").allTextContents(), ["Home", "Office"]);
     assert.deepEqual(await panel.locator(".room-tab").allTextContents(), ["Kitchen", "Living room", "Unassigned"]);
     assert.equal(await panel.locator(".room-tab").first().getAttribute("aria-selected"), "true");
     assert.match(await panel.locator(".hero h1").textContent(), /Kitchen/);
     assert.deepEqual(await panel.locator("details.device-group > summary strong").allTextContents(), ["Kitchen sensor"]);
+    const groupingToggle = panel.locator('[data-action="toggle-grouping"]');
+    assert.equal(await groupingToggle.getAttribute("aria-label"), "Group by type");
+    await groupingToggle.click();
+    await page.waitForFunction(() => document.querySelector("wiser-devices-panel")?.shadowRoot
+      .querySelector(".room-tabs")?.getAttribute("aria-label") === "Wiser device types");
+    assert.equal(await groupingToggle.getAttribute("aria-label"), "Group by rooms");
+    assert.equal(await panel.locator('.room-tab[aria-selected="true"]').textContent(), "Room");
+    await groupingToggle.click();
+    await page.waitForFunction(() => document.querySelector("wiser-devices-panel")?.shadowRoot
+      .querySelector(".room-tabs")?.getAttribute("aria-label") === "Wiser rooms");
+    assert.equal(await groupingToggle.getAttribute("aria-label"), "Group by type");
+    assert.equal(await panel.locator('.room-tab[aria-selected="true"]').textContent(), "Kitchen");
     assert.equal(await panel.getByText("Hub signal", {exact:true}).count(), 0);
 
     await panel.getByRole("tab", {name:"Living room"}).click();
     await panel.getByText("Living thermostat", {exact:true}).waitFor();
     assert.deepEqual(
       (await panel.locator("details.device-group > summary strong").allTextContents()).sort(),
-      ["Living smart plug", "Living thermostat", "Wiser Room"],
+      ["Living smart plug", "Living thermostat", "Room"],
     );
     assert.equal(await panel.locator(".entity-row").count(), 3);
-    assert.equal(await panel.getByRole("img", {name:/24-hour history for Living temperature/}).count(), 1);
+    assert.equal(await panel.getByRole("img", {
+      name:/24-hour history for Living thermostat · Living temperature/,
+    }).count(), 1);
 
     const roomTab = panel.getByRole("tab", {name:"Living room"});
     await roomTab.focus();
@@ -120,6 +141,9 @@ const root = path.resolve(__dirname, "..");
       ?.getAttribute("aria-selected") === "true");
     assert.deepEqual(await panel.locator(".room-tab").allTextContents(), ["Office"]);
     assert.deepEqual(await panel.locator("details.device-group > summary strong").allTextContents(), ["Office thermostat"]);
+    assert.equal(await panel.locator(".page").evaluate(element => (
+      element.getBoundingClientRect().width
+    )), homePageWidth);
 
     await panel.locator(".hub-tab", {hasText:"Home"}).click();
     assert.equal(await panel.getByRole("tab", {name:"Kitchen"}).getAttribute("aria-selected"), "true");
@@ -135,18 +159,139 @@ const root = path.resolve(__dirname, "..");
 
     await panel.evaluate(element => element._openEditor());
     const editor = panel.locator("#config-dialog");
+    assert.equal(await editor.getAttribute("header-title"), "Office - Panel settings");
+    assert.equal(await editor.getAttribute("aria-label"), "Office - Panel settings");
+    assert.equal(await editor.locator('[data-action="editor-hub"]').count(), 0);
+    assert.equal(await editor.locator('.hub-editor[data-hub="Home"]').count(), 0);
+    assert.equal(await editor.locator('.hub-editor[data-hub="Office"]').count(), 1);
     const editorRoomTabs = editor.locator('.hub-editor[data-hub="Office"] .editor-room-tab');
     assert.deepEqual(await editorRoomTabs.allTextContents(), ["Office"]);
     assert.equal(await editorRoomTabs.first().getAttribute("aria-selected"), "true");
     assert.equal(await editor.locator('.hub-editor[data-hub="Office"] .editor-device-tab').count(), 0);
     assert.equal(await editor.locator('.hub-editor[data-hub="Office"] .section-visibility-panel').count(), 0);
     assert.equal(await editor.locator('.hub-editor[data-hub="Office"] .device-section-drag-handle').count(), 2);
+    const historyRows = editor.locator('.hub-editor[data-hub="Office"] .history-visibility-row');
+    assert.ok(await historyRows.count() > 0);
+    const firstHistorySwitch = historyRows.first().locator('[data-action="visibility-history-entity"]');
+    const firstHistoryEntity = await firstHistorySwitch.getAttribute("data-value");
+    await firstHistorySwitch.evaluate(element => {
+      element.checked = false;
+      element.dispatchEvent(new Event("change", {bubbles:true, composed:true}));
+    });
+    assert.equal(await panel.evaluate((element, entityId) => (
+      element._editorDrafts.Office.hidden_history_entities.includes(entityId)
+    ), firstHistoryEntity), true);
     assert.deepEqual(
       (await editor.locator('.hub-editor[data-hub="Office"] .device-visibility-section .device-config-name')
         .allTextContents()).map(text => text.replace(/\s+/g, " ").trim()),
-      ["Office thermostat RoomStat", "Wiser Room Room"],
+      ["Office thermostat RoomStat", "Room Room"],
     );
     assert.match(await editor.locator('.hub-editor[data-hub="Office"]').textContent(), /Office temperature/);
+    const grouping = editor.locator('.hub-editor[data-hub="Office"] .grouping-options');
+    assert.equal(await grouping.evaluate(element => element.active), "room");
+    assert.deepEqual(await grouping.evaluate(element => element.buttons.map(button => button.label)), ["Rooms", "Type"]);
+    assert.equal(await grouping.evaluate(element => Boolean(
+      element.closest(".grouping-setting")?.compareDocumentPosition(
+        element.closest(".hub-editor")?.querySelector(".editor-room-tab-scroll"),
+      ) & Node.DOCUMENT_POSITION_FOLLOWING
+    )), true);
+    await grouping.evaluate(element => element.dispatchEvent(new CustomEvent("value-changed", {
+      detail:{value:"type"},
+    })));
+    await page.waitForFunction(() => {
+      const root = document.querySelector("wiser-devices-panel")?.shadowRoot;
+      return JSON.stringify(Array.from(
+        root?.querySelectorAll('#config-dialog .hub-editor[data-hub="Office"] .editor-room-tab') || [],
+        tab => tab.textContent.trim(),
+      )) === JSON.stringify(["Room", "RoomStat"]);
+    });
+    assert.deepEqual(
+      await editor.locator('.hub-editor[data-hub="Office"] .editor-room-tab').allTextContents(),
+      ["Room", "RoomStat"],
+    );
+    await editor.getByRole("tab", {name:"RoomStat"}).click();
+    const historyGrouping = editor.locator(
+      '.hub-editor[data-hub="Office"] .history-grouping-options',
+    );
+    assert.equal(await historyGrouping.evaluate(element => element.active), "type");
+    assert.deepEqual(
+      await historyGrouping.evaluate(element => element.buttons.map(button => button.label)),
+      ["Ungrouped", "Room", "Type"],
+    );
+    await historyGrouping.evaluate(element => element.dispatchEvent(new CustomEvent("value-changed", {
+      detail:{value:"ungrouped"},
+    })));
+    assert.equal(await editor.locator(
+      '.hub-editor[data-hub="Office"] .history-visibility-subsection',
+    ).count(), 0);
+    await editor.locator(
+      '.hub-editor[data-hub="Office"] .history-grouping-options',
+    ).evaluate(element => element.dispatchEvent(new CustomEvent("value-changed", {
+      detail:{value:"type"},
+    })));
+    const historyGroups = editor.locator(
+      '.hub-editor[data-hub="Office"] .history-visibility-subsection',
+    );
+    assert.ok(await historyGroups.count() > 0);
+    assert.equal(
+      await historyGroups.locator(".history-group-drag-handle").count(),
+      await historyGroups.count(),
+    );
+    const firstHistoryGroup = historyGroups.first();
+    const firstHistoryGroupBody = firstHistoryGroup.locator(".history-visibility-subsection-body");
+    assert.equal(await firstHistoryGroupBody.isHidden(), true);
+    await firstHistoryGroup.locator("h4 > span").click();
+    assert.equal(await firstHistoryGroupBody.isVisible(), true);
+    assert.equal(
+      await firstHistoryGroup.locator(".history-group-collapse").getAttribute("aria-expanded"),
+      "true",
+    );
+    const firstHistoryGroupRows = firstHistoryGroup.locator(".history-visibility-row");
+    const groupedEntityIds = await firstHistoryGroupRows.evaluateAll(
+      rows => rows.map(row => row.dataset.historyEntity),
+    );
+    await firstHistoryGroupRows.evaluateAll(rows => {
+      const dataTransfer = new DataTransfer();
+      rows[0].querySelector(".history-drag-handle").dispatchEvent(new DragEvent("dragstart", {
+        bubbles:true,
+        composed:true,
+        dataTransfer,
+      }));
+      const target = rows.at(-1);
+      const rect = target.getBoundingClientRect();
+      target.dispatchEvent(new DragEvent("dragover", {
+        bubbles:true,
+        composed:true,
+        clientY:rect.bottom,
+        dataTransfer,
+      }));
+      target.dispatchEvent(new DragEvent("drop", {
+        bubbles:true,
+        composed:true,
+        clientY:rect.bottom,
+        dataTransfer,
+      }));
+    });
+    assert.deepEqual(
+      await firstHistoryGroupRows.evaluateAll(rows => rows.map(row => row.dataset.historyEntity)),
+      [...groupedEntityIds.slice(1), groupedEntityIds[0]],
+    );
+    await firstHistoryGroup.locator('[data-action="visibility-history-group"]').evaluate(element => {
+      element.checked = false;
+      element.dispatchEvent(new Event("change", {bubbles:true, composed:true}));
+    });
+    assert.equal(await panel.evaluate((element, entityIds) => entityIds.every(entityId => (
+      element._editorDrafts.Office.hidden_history_entities.includes(entityId)
+    )), groupedEntityIds), true);
+    await firstHistoryGroup.locator('[data-action="visibility-history-group"]').evaluate(element => {
+      element.checked = true;
+      element.dispatchEvent(new Event("change", {bubbles:true, composed:true}));
+    });
+    await editor.locator('.hub-editor[data-hub="Office"] .grouping-options').evaluate(element => (
+      element.dispatchEvent(new CustomEvent("value-changed", {detail:{value:"room"}}))
+    ));
+    await page.waitForFunction(() => document.querySelector("wiser-devices-panel")?.shadowRoot
+      .querySelectorAll('#config-dialog .hub-editor[data-hub="Office"] .editor-room-tab').length === 1);
 
     await panel.evaluate(async element => {
       element._loadHistory = () => {};
@@ -155,9 +300,23 @@ const root = path.resolve(__dirname, "..");
     assert.equal(await panel.locator('.hub-tab[data-hub="Office"]').getAttribute("aria-selected"), "true");
 
     await panel.locator('.hub-tab[data-hub="Home"]').click();
+    assert.equal(await panel.locator("#hub-tabs").evaluate(element => (
+      element.parentElement?.tagName
+    )), "HEADER");
+    assert.equal(await panel.locator("header").evaluate(element => (
+      Math.round(element.getBoundingClientRect().height)
+    )), 64);
+    await panel.evaluate(element => element.setAttribute("nested", ""));
+    assert.equal(await panel.locator("header").evaluate(element => (
+      Math.round(element.getBoundingClientRect().height)
+    )), 56);
     await page.setViewportSize({width:280, height:700});
-    assert.equal(await panel.locator(".room-tabs").evaluate(element => getComputedStyle(element).display), "flex");
     const roomScroller = panel.locator(".main-room-tab-scroll");
+    await page.waitForFunction(() => {
+      const tabs = document.querySelector("wiser-devices-panel")
+        ?.shadowRoot.querySelector(".main-room-tab-scroll .room-tabs");
+      return tabs && getComputedStyle(tabs).display === "flex";
+    });
     await page.waitForFunction(() => document.querySelector("wiser-devices-panel")
       ?.shadowRoot.querySelector(".main-room-tab-scroll")?.classList.contains("has-overflow"));
     await roomScroller.locator(".room-tabs").evaluate(element => {
@@ -174,7 +333,6 @@ const root = path.resolve(__dirname, "..");
     assert.equal(await roomScroller.locator(".tab-scroll-previous").isEnabled(), true);
 
     await panel.evaluate(element => {
-      element._tabScrollPositions.set("editor-hubs", 120);
       element._tabScrollPositions.set("editor-rooms:Home", 240);
       element._openEditor();
     });
@@ -201,10 +359,9 @@ const root = path.resolve(__dirname, "..");
     await page.waitForFunction(() => document.querySelector("wiser-devices-panel")?.shadowRoot
       .querySelector('#config-dialog .hub-editor[data-hub="Home"] .editor-room-tab-scroll')
       ?.classList.contains("has-overflow"));
-    const previousBounds = await editorRoomScroller.locator(".tab-scroll-previous").boundingBox();
-    const firstRoomBounds = await reopenedRoomTabs.locator('[role="tab"]').first().boundingBox();
-    assert.ok(previousBounds && firstRoomBounds);
-    assert.ok(firstRoomBounds.x - (previousBounds.x + previousBounds.width) <= 2);
+    assert.equal(await editorRoomScroller.locator(".tab-scroll-previous").evaluate(element => (
+      getComputedStyle(element).width
+    )), "32px");
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

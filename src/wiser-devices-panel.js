@@ -24,7 +24,9 @@
     "common.no_history":"ui.components.history_charts.no_history_found",
     "common.not_loaded":"ui.panel.config.integrations.integration.not_loaded",
     "common.now":"ui.panel.energy.title.now",
+    "common.next":"ui.common.next",
     "common.open":"ui.card.cover.open_cover",
+    "common.previous":"ui.common.previous",
     "common.refresh":"ui.common.refresh",
     "common.retry":"ui.panel.app.retry",
     "common.run":"ui.card.service.run",
@@ -255,6 +257,7 @@
       this._draggedDevice = null;
       this._sectionFlowControlPromise = null;
       this._sectionStates = new Map();
+      this._tabScrollPositions = new Map();
       this._error = "";
       this._query = "";
       this._renderFrame = 0;
@@ -323,9 +326,11 @@
         this._resizeObserver ||= new ResizeObserver(entries => {
           const width = entries[0]?.contentRect?.width || this.clientWidth;
           const columnCount = groupColumnCount(width);
-          if (columnCount === this._groupColumnCount) return;
-          this._groupColumnCount = columnCount;
-          this._renderSoon();
+          this._updateTabScrollControls();
+          if (columnCount !== this._groupColumnCount) {
+            this._groupColumnCount = columnCount;
+            this._renderSoon();
+          }
         });
         this._resizeObserver.observe(this);
       }
@@ -837,6 +842,85 @@
       return this._t(pluralKey(prefix, count, this._hass), {count});
     }
 
+    _tabScroller(nav, classes, key) {
+      return `<div class="tab-scroll ${classes}" data-scroll-key="${esc(key)}">
+        <button
+          type="button"
+          class="tab-scroll-button tab-scroll-previous is-unavailable"
+          data-action="scroll-tabs"
+          data-direction="-1"
+          aria-label="${esc(this._t("common.previous"))}"
+          aria-disabled="true"
+          disabled
+        ><ha-icon icon="mdi:chevron-left"></ha-icon></button>
+        ${nav}
+        <button
+          type="button"
+          class="tab-scroll-button tab-scroll-next is-unavailable"
+          data-action="scroll-tabs"
+          data-direction="1"
+          aria-label="${esc(this._t("common.next"))}"
+          aria-disabled="true"
+          disabled
+        ><ha-icon icon="mdi:chevron-right"></ha-icon></button>
+      </div>`;
+    }
+
+    _updateTabScrollControl(wrapper) {
+      const strip = wrapper?.querySelector?.('[role="tablist"]');
+      if (!strip) return;
+      const overflow = strip.scrollWidth > wrapper.clientWidth + 1;
+      wrapper.classList.toggle("has-overflow", overflow);
+      const maximum = Math.max(0, strip.scrollWidth - strip.clientWidth);
+      const setAvailable = (button, available) => {
+        if (!button) return;
+        button.classList.toggle("is-unavailable", !available);
+        button.disabled = !available;
+        button.setAttribute("aria-disabled", String(!available));
+      };
+      setAvailable(wrapper.querySelector?.(".tab-scroll-previous"), overflow && strip.scrollLeft > 1);
+      setAvailable(wrapper.querySelector?.(".tab-scroll-next"), overflow && strip.scrollLeft < maximum - 1);
+    }
+
+    _updateTabScrollControls(root = this.shadowRoot) {
+      for (const wrapper of root?.querySelectorAll?.(".tab-scroll") || []) {
+        this._updateTabScrollControl(wrapper);
+      }
+    }
+
+    _hydrateTabScrollers(root = this.shadowRoot) {
+      for (const wrapper of root?.querySelectorAll?.(".tab-scroll") || []) {
+        const strip = wrapper.querySelector?.('[role="tablist"]');
+        if (!strip || strip.dataset.scrollReady) continue;
+        strip.dataset.scrollReady = "true";
+        const key = wrapper.dataset.scrollKey;
+        strip.addEventListener("scroll", () => {
+          if (key) this._tabScrollPositions.set(key, strip.scrollLeft);
+          this._updateTabScrollControl(wrapper);
+        }, {passive:true});
+        requestAnimationFrame(() => {
+          if (key && this._tabScrollPositions.has(key)) {
+            strip.scrollLeft = this._tabScrollPositions.get(key);
+          }
+          const selected = strip.querySelector?.('[role="tab"][aria-selected="true"]');
+          if (selected) {
+            const tabs = Array.from(strip.querySelectorAll?.('[role="tab"]') || []);
+            if (selected === tabs[0]) {
+              strip.scrollLeft = 0;
+            } else {
+              const start = selected.offsetLeft;
+              const end = start + selected.offsetWidth;
+              if (start < strip.scrollLeft) strip.scrollLeft = start;
+              else if (end > strip.scrollLeft + strip.clientWidth) {
+                strip.scrollLeft = end - strip.clientWidth;
+              }
+            }
+          }
+          this._updateTabScrollControl(wrapper);
+        });
+      }
+    }
+
     _summary() {
       const devices = this._panelDevices(true);
       const disabledDevices = devices.filter(device => device.disabled_by);
@@ -865,6 +949,10 @@
       if (!this._hass?.user?.is_admin || !this._config?.panel_id || !this._config?.hubs?.length) return;
       const dialog = this.shadowRoot.querySelector?.("#config-dialog");
       if (dialog?.open) return;
+      this._tabScrollPositions.delete("editor-hubs");
+      for (const hub of this._config.hubs) {
+        this._tabScrollPositions.delete(`editor-rooms:${hub}`);
+      }
       this._editorDrafts = Object.fromEntries((this._config.hubs || []).map(hub => {
         const settings = this._hubSettings(hub);
         return [hub, {
@@ -1007,7 +1095,7 @@
       const hiddenDevices = new Set(draft.hidden_devices || []);
       const hiddenEntities = new Set(draft.hidden_entities || []);
       const hiddenSections = new Set(draft.hidden_sections || []);
-      const roomTabs = rooms.length ? `<nav
+      const roomTabs = rooms.length ? this._tabScroller(`<nav
         class="editor-hub-tabs editor-room-tabs"
         role="tablist"
         aria-label="${esc(this._t("panel.wiser_rooms"))}"
@@ -1021,7 +1109,7 @@
         data-action="editor-room"
         data-hub="${esc(hub)}"
         data-room="${esc(item.key)}"
-      >${esc(item.name)}</button>`).join("")}</nav>` : "";
+      >${esc(item.name)}</button>`).join("")}</nav>`, "editor-tab-scroll editor-room-tab-scroll underlined-tab-scroll", `editor-rooms:${hub}`) : "";
       const deviceSections = this._sortDeviceItems(this._configurableDevices(hub), draft.device_order)
         .filter(({device}) => roomDeviceIds.has(device.id))
         .map(({device, items}) => {
@@ -1112,7 +1200,7 @@
     _editorMarkup() {
       if (!this._editorDrafts) return "";
       const hubs = this._config.hubs || [];
-      const hubTabs = hubs.length > 1 ? `<nav class="editor-hub-tabs" role="tablist" aria-label="${esc(this._t("panel.wiser_hubs"))}">
+      const hubTabs = hubs.length > 1 ? this._tabScroller(`<nav class="editor-hub-tabs" role="tablist" aria-label="${esc(this._t("panel.wiser_hubs"))}">
         ${hubs.map((hub, index) => `<button
           type="button"
           id="editor-hub-tab-${index}"
@@ -1124,7 +1212,7 @@
           data-action="editor-hub"
           data-hub="${esc(hub)}"
         >${esc(hub)}</button>`).join("")}
-      </nav>` : "";
+      </nav>`, "editor-tab-scroll underlined-tab-scroll", "editor-hubs") : "";
       const hubEditors = hubs.map((hub, index) => this._editorHubMarkup(hub, index)).join("");
       return `<div class="config-editor">
           ${hubTabs}
@@ -1185,6 +1273,7 @@
         dialog.querySelector?.("#editor-actions")?.removeAttribute("slot");
       }
       dialog.open = true;
+      this._hydrateTabScrollers(dialog);
     }
 
     _selectEditorHub(hub, focus = false) {
@@ -1687,12 +1776,57 @@
         background: var(--secondary-background-color);
         cursor: pointer;
       }
+      .tab-scroll {
+        display: grid;
+        grid-template-columns: minmax(0,1fr);
+        align-items: stretch;
+        min-width: 0;
+      }
+      .tab-scroll.has-overflow {
+        grid-template-columns: 32px minmax(0,1fr) 32px;
+      }
+      .underlined-tab-scroll {
+        border-bottom: 1px solid var(--divider-color);
+      }
+      .main-hub-tab-scroll, .main-room-tab-scroll {
+        margin-bottom: 18px;
+      }
+      .tab-scroll-button {
+        z-index: 1;
+        display: none;
+        place-items: center;
+        width: 32px;
+        min-width: 32px;
+        padding: 0;
+        border: 0;
+        color: var(--primary-text-color);
+        background: var(--primary-background-color, var(--card-background-color));
+        cursor: pointer;
+      }
+      .tab-scroll.has-overflow .tab-scroll-button {
+        display: grid;
+      }
+      .tab-scroll-button.is-unavailable {
+        opacity: .32;
+        cursor: default;
+        pointer-events: none;
+      }
+      .tab-scroll-button:not(.is-unavailable):hover {
+        color: var(--primary-color);
+        background: var(--secondary-background-color);
+      }
+      .tab-scroll-button:focus-visible {
+        outline: 2px solid var(--primary-color);
+        outline-offset: -3px;
+      }
       .hub-tabs {
         display: flex;
         min-width: 0;
-        margin-bottom: 18px;
         overflow-x: auto;
-        border-bottom: 1px solid var(--divider-color);
+        scrollbar-width: none;
+      }
+      .hub-tabs::-webkit-scrollbar, .room-tabs::-webkit-scrollbar, .editor-hub-tabs::-webkit-scrollbar {
+        display: none;
       }
       .hub-tab {
         flex: 0 0 auto;
@@ -1716,9 +1850,10 @@
         display: flex;
         gap: 8px;
         min-width: 0;
-        margin: 0 0 18px;
+        margin: 0;
         padding: 2px;
         overflow-x: auto;
+        scrollbar-width: none;
       }
       .room-tab {
         flex: 0 0 auto;
@@ -1877,14 +2012,16 @@
         font-weight: 500;
       }
       .editor-hub-tabs {
+        display: flex;
+        min-width: 0;
+        overflow-x: auto;
+        scrollbar-width: none;
+      }
+      .editor-tab-scroll {
         position: sticky;
         z-index: 2;
         top: 0;
-        display: flex;
-        min-width: 0;
         margin: 0 0 20px;
-        overflow-x: auto;
-        border-bottom: 1px solid var(--divider-color);
         background: var(--primary-background-color, var(--ha-color-surface-default,#fff));
       }
       .editor-hub-tab {
@@ -1901,8 +2038,11 @@
         border-bottom-color: var(--primary-color);
         color: var(--primary-text-color);
       }
-      .editor-room-tabs {
+      .editor-room-tab-scroll {
         position: static;
+      }
+      .editor-room-tab-scroll.has-overflow .editor-room-tab {
+        padding-inline: 12px;
       }
       .hub-editor > p {
         margin: 0 0 20px;
@@ -2541,7 +2681,7 @@
       const heroActions = diagnosticsButton
         ? `<div class="hero-actions">${diagnosticsButton}</div>`
         : "";
-      const hubTabs = hubs.length > 1 ? `<nav
+      const hubTabs = hubs.length > 1 ? this._tabScroller(`<nav
         class="hub-tabs"
         role="tablist"
         aria-label="${esc(this._t("panel.wiser_hubs"))}"
@@ -2557,12 +2697,12 @@
           data-action="hub"
           data-hub="${esc(name)}"
         >${esc(name)}</button>`).join("")}
-      </nav>` : "";
+      </nav>`, "main-hub-tab-scroll underlined-tab-scroll", "main-hubs") : "";
       const activeHubIndex = Math.max(0, hubs.indexOf(this._hub));
       const hubPanelAttributes = hubs.length > 1
         ? ` role="tabpanel" aria-labelledby="hub-tab-${activeHubIndex}"`
         : "";
-      const roomTabs = rooms.length ? `<nav
+      const roomTabs = rooms.length ? this._tabScroller(`<nav
         class="room-tabs"
         role="tablist"
         aria-label="${esc(this._t("panel.wiser_rooms"))}"
@@ -2578,7 +2718,7 @@
           data-action="room"
           data-room="${esc(item.key)}"
         >${esc(item.name)}</button>`).join("")}
-      </nav>` : "";
+      </nav>`, "main-room-tab-scroll", `main-rooms:${this._hub}`) : "";
       const offlineAlert = summary.offline.length ? `<div class="alert-card error">
         <ha-icon icon="mdi:alert-circle-outline"></ha-icon>
         <span>
@@ -2752,6 +2892,7 @@
         </div>
       </div>`;
       this._hydrateNativeEntityElements();
+      this._hydrateTabScrollers();
       for (const group of this.shadowRoot.querySelectorAll?.("details.entity-group") || []) {
         if (sectionState.closedGroups.has(group.dataset.group)) group.open = false;
       }
@@ -2788,7 +2929,18 @@
       const target = event.target.closest?.("[data-action]");
       if (!target) return;
       const action = target.dataset.action;
-      if (action === "more") {
+      if (action === "scroll-tabs") {
+        const strip = target.closest?.(".tab-scroll")?.querySelector?.('[role="tablist"]');
+        if (!strip) return;
+        const direction = Number(target.dataset.direction) || 1;
+        const distance = Math.max(160, Math.round(strip.clientWidth * 0.75));
+        if (typeof strip.scrollBy === "function") {
+          strip.scrollBy({left:direction * distance, behavior:"smooth"});
+        } else {
+          strip.scrollLeft += direction * distance;
+          this._updateTabScrollControl(target.closest?.(".tab-scroll"));
+        }
+      } else if (action === "more") {
         this.dispatchEvent(new CustomEvent("hass-more-info", {detail:{entityId:target.dataset.entity},bubbles:true,composed:true}));
       } else if (action === "service") {
         const entityId = target.dataset.entity;

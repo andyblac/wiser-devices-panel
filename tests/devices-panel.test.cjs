@@ -115,7 +115,9 @@ test("localizes panel labels from Home Assistant's language", () => {
     "common.no_history":"ui.components.history_charts.no_history_found",
     "common.not_loaded":"ui.panel.config.integrations.integration.not_loaded",
     "common.now":"ui.panel.energy.title.now",
+    "common.next":"ui.common.next",
     "common.open":"ui.card.cover.open_cover",
+    "common.previous":"ui.common.previous",
     "common.refresh":"ui.common.refresh",
     "common.retry":"ui.panel.app.retry",
     "common.run":"ui.card.service.run",
@@ -686,6 +688,37 @@ test("saves visual visibility settings through the shared panel API", async () =
   assert.equal(panel._hub, "Workshop");
   assert.equal(panel._editorOpen, false);
   assert.equal(panel._editorDrafts, null);
+});
+
+test("opens the editor at the beginning of its hub and room tabs", () => {
+  const {Panel} = setup();
+  const panel = new Panel();
+  panel._hass = {user:{is_admin:true}};
+  panel._config = {
+    panel_id:"registry-panel",
+    hubs:["Home", "Workshop"],
+    card_configs:{Home:{}, Workshop:{}},
+  };
+  panel._hub = "Home";
+  panel._rooms = hub => [{key:`${hub} room`}];
+  panel._configurableDevices = () => [];
+  panel._renderEditor = () => {};
+  panel._tabScrollPositions.set("main-rooms:Home", 120);
+  panel._tabScrollPositions.set("editor-hubs", 80);
+  panel._tabScrollPositions.set("editor-rooms:Home", 160);
+  panel._tabScrollPositions.set("editor-rooms:Workshop", 240);
+
+  panel._openEditor();
+
+  assert.equal(panel._tabScrollPositions.get("main-rooms:Home"), 120);
+  assert.equal(panel._tabScrollPositions.has("editor-hubs"), false);
+  assert.equal(panel._tabScrollPositions.has("editor-rooms:Home"), false);
+  assert.equal(panel._tabScrollPositions.has("editor-rooms:Workshop"), false);
+  assert.equal(panel._editorRoom, undefined);
+  assert.deepEqual(JSON.parse(JSON.stringify(panel._editorRooms)), {
+    Home:"Home room",
+    Workshop:"Workshop room",
+  });
 });
 
 test("saves device ordering and removes legacy entity-section ordering", async () => {

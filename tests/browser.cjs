@@ -154,8 +154,57 @@ const root = path.resolve(__dirname, "..");
     });
     assert.equal(await panel.locator('.hub-tab[data-hub="Office"]').getAttribute("aria-selected"), "true");
 
-    await page.setViewportSize({width:375, height:700});
+    await panel.locator('.hub-tab[data-hub="Home"]').click();
+    await page.setViewportSize({width:280, height:700});
     assert.equal(await panel.locator(".room-tabs").evaluate(element => getComputedStyle(element).display), "flex");
+    const roomScroller = panel.locator(".main-room-tab-scroll");
+    await page.waitForFunction(() => document.querySelector("wiser-devices-panel")
+      ?.shadowRoot.querySelector(".main-room-tab-scroll")?.classList.contains("has-overflow"));
+    await roomScroller.locator(".room-tabs").evaluate(element => {
+      element.scrollLeft = 0;
+      element.dispatchEvent(new Event("scroll"));
+    });
+    const nextTabs = roomScroller.locator(".tab-scroll-next");
+    assert.equal(await nextTabs.isVisible(), true);
+    assert.equal(await nextTabs.isEnabled(), true);
+    assert.equal(await roomScroller.locator(".tab-scroll-previous").isDisabled(), true);
+    await nextTabs.click();
+    await page.waitForFunction(() => document.querySelector("wiser-devices-panel")
+      ?.shadowRoot.querySelector(".room-tabs")?.scrollLeft > 0);
+    assert.equal(await roomScroller.locator(".tab-scroll-previous").isEnabled(), true);
+
+    await panel.evaluate(element => {
+      element._tabScrollPositions.set("editor-hubs", 120);
+      element._tabScrollPositions.set("editor-rooms:Home", 240);
+      element._openEditor();
+    });
+    await page.waitForFunction(() => {
+      const strip = document.querySelector("wiser-devices-panel")?.shadowRoot
+        .querySelector('#config-dialog .hub-editor[data-hub="Home"] .editor-room-tabs');
+      return strip?.scrollLeft === 0;
+    });
+    const reopenedRoomTabs = panel.locator(
+      '#config-dialog .hub-editor[data-hub="Home"] .editor-room-tabs',
+    );
+    assert.equal(await reopenedRoomTabs.evaluate(element => element.scrollLeft), 0);
+    assert.equal(await reopenedRoomTabs.locator('[role="tab"]').first().getAttribute("aria-selected"), "true");
+    const editorRoomScroller = panel.locator(
+      '#config-dialog .hub-editor[data-hub="Home"] .editor-room-tab-scroll',
+    );
+    await panel.evaluate(element => {
+      const wrapper = element.shadowRoot.querySelector(
+        '#config-dialog .hub-editor[data-hub="Home"] .editor-room-tab-scroll',
+      );
+      wrapper.style.width = "280px";
+      element._updateTabScrollControl(wrapper);
+    });
+    await page.waitForFunction(() => document.querySelector("wiser-devices-panel")?.shadowRoot
+      .querySelector('#config-dialog .hub-editor[data-hub="Home"] .editor-room-tab-scroll')
+      ?.classList.contains("has-overflow"));
+    const previousBounds = await editorRoomScroller.locator(".tab-scroll-previous").boundingBox();
+    const firstRoomBounds = await reopenedRoomTabs.locator('[role="tab"]').first().boundingBox();
+    assert.ok(previousBounds && firstRoomBounds);
+    assert.ok(firstRoomBounds.x - (previousBounds.x + previousBounds.width) <= 2);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

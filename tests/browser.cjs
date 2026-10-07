@@ -113,7 +113,7 @@ const root = path.resolve(__dirname, "..");
     assert.equal(await panel.getByText("Hub signal", {exact:true}).count(), 0);
 
     await panel.getByRole("tab", {name:"Living room"}).click();
-    await panel.getByText("Living thermostat", {exact:true}).waitFor();
+    await panel.locator("details.device-group > summary strong", {hasText:"Living thermostat"}).waitFor();
     assert.deepEqual(
       (await panel.locator("details.device-group > summary strong").allTextContents()).sort(),
       ["Living smart plug", "Living thermostat", "Room"],
@@ -170,6 +170,14 @@ const root = path.resolve(__dirname, "..");
     assert.equal(await editor.locator('.hub-editor[data-hub="Office"] .editor-device-tab').count(), 0);
     assert.equal(await editor.locator('.hub-editor[data-hub="Office"] .section-visibility-panel').count(), 0);
     assert.equal(await editor.locator('.hub-editor[data-hub="Office"] .device-section-drag-handle').count(), 2);
+    const roomHistoryGrouping = editor.locator(
+      '.hub-editor[data-hub="Office"] .history-grouping-options',
+    );
+    assert.deepEqual(
+      await roomHistoryGrouping.evaluate(element => element.buttons.map(button => button.label)),
+      ["Ungrouped", "Device", "Type"],
+    );
+    assert.equal(await roomHistoryGrouping.evaluate(element => element.active), "device");
     const historyRows = editor.locator('.hub-editor[data-hub="Office"] .history-visibility-row');
     assert.ok(await historyRows.count() > 0);
     const firstHistorySwitch = historyRows.first().locator('[data-action="visibility-history-entity"]');
@@ -179,7 +187,7 @@ const root = path.resolve(__dirname, "..");
       element.dispatchEvent(new Event("change", {bubbles:true, composed:true}));
     });
     assert.equal(await panel.evaluate((element, entityId) => (
-      element._editorDrafts.Office.hidden_history_entities.includes(entityId)
+      element._editorViewDraft("Office").hidden_history_entities.includes(entityId)
     ), firstHistoryEntity), true);
     assert.deepEqual(
       (await editor.locator('.hub-editor[data-hub="Office"] .device-visibility-section .device-config-name')
@@ -281,7 +289,7 @@ const root = path.resolve(__dirname, "..");
       element.dispatchEvent(new Event("change", {bubbles:true, composed:true}));
     });
     assert.equal(await panel.evaluate((element, entityIds) => entityIds.every(entityId => (
-      element._editorDrafts.Office.hidden_history_entities.includes(entityId)
+      element._editorViewDraft("Office").hidden_history_entities.includes(entityId)
     )), groupedEntityIds), true);
     await firstHistoryGroup.locator('[data-action="visibility-history-group"]').evaluate(element => {
       element.checked = true;

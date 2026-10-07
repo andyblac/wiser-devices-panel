@@ -241,11 +241,12 @@ test("configures history chart visibility and order independently from entity vi
     [temperature.entity_id]:temperature,
     [humidity.entity_id]:humidity,
   }};
-  panel._config = {card_configs:{Home:{
+  panel._config = {card_configs:{Home:{view_configs:{"room:room":{
     hidden_entities:[temperature.entity_id],
     history_order:[humidity.entity_id, temperature.entity_id],
-  }}};
+  }}}}};
   panel._hub = "Home";
+  panel._room = "room:room";
   panel._hubEntries = () => [
     {entity_id:temperature.entity_id, device_id:"room"},
     {entity_id:humidity.entity_id, device_id:"room"},
@@ -255,7 +256,7 @@ test("configures history chart visibility and order independently from entity vi
     Array.from(panel._chartEntities(), ({entry}) => entry.entity_id),
     [humidity.entity_id, temperature.entity_id],
   );
-  panel._config.card_configs.Home.hidden_history_entities = [humidity.entity_id];
+  panel._config.card_configs.Home.view_configs["room:room"].hidden_history_entities = [humidity.entity_id];
   assert.deepEqual(
     Array.from(panel._chartEntities(), ({entry}) => entry.entity_id),
     [temperature.entity_id],
@@ -691,7 +692,9 @@ test("applies per-hub section and entity visibility settings", () => {
   panel._config = {
     hubs:["Home"],
     hub_ids:{Home:"hub-a"},
-    card_configs:{Home:{hidden_sections:["history", "environment"], hidden_entities:[output.entity_id]}},
+    card_configs:{Home:{view_configs:{unassigned:{
+      hidden_sections:["history", "environment"], hidden_entities:[output.entity_id],
+    }}}},
   };
   panel._hub = "Home";
   panel._entries = [
@@ -710,11 +713,47 @@ test("applies per-hub section and entity visibility settings", () => {
     panel._entityRow({entry:panel._entries[0], state:temperature}),
     /<small>sensor\.temperature<\/small>/,
   );
-  panel._config.card_configs.Home.show_entity_ids = true;
+  panel._config.card_configs.Home.view_configs.unassigned.show_entity_ids = true;
   assert.match(
     panel._entityRow({entry:panel._entries[0], state:temperature}),
     /<small>sensor\.temperature<\/small>/,
   );
+});
+
+test("keeps room and type view settings independent", () => {
+  const {Panel} = setup();
+  const panel = new Panel();
+  const temperature = state("sensor.temperature", 20, {device_class:"temperature"});
+  const humidity = state("sensor.humidity", 60, {device_class:"humidity"});
+  panel._hass = {states:{
+    [temperature.entity_id]:temperature,
+    [humidity.entity_id]:humidity,
+  }};
+  panel._config = {card_configs:{Home:{view_configs:{
+    "room:kitchen":{hidden_entities:[humidity.entity_id], show_entity_ids:true},
+    "room:office":{hidden_entities:[temperature.entity_id]},
+    "type:room":{hidden_entities:[], section_flow:"vertical"},
+  }}}};
+  panel._hub = "Home";
+  panel._hubEntries = () => [
+    {entity_id:temperature.entity_id, device_id:"room"},
+    {entity_id:humidity.entity_id, device_id:"room"},
+  ];
+
+  panel._room = "room:kitchen";
+  assert.deepEqual(Array.from(panel._visibleEntities(), item => item.entry.entity_id), [temperature.entity_id]);
+  assert.equal(panel._viewSettings().show_entity_ids, true);
+
+  panel._room = "room:office";
+  assert.deepEqual(Array.from(panel._visibleEntities(), item => item.entry.entity_id), [humidity.entity_id]);
+  assert.equal(panel._viewSettings().show_entity_ids, undefined);
+
+  panel._room = "type:room";
+  assert.deepEqual(
+    Array.from(panel._visibleEntities(), item => item.entry.entity_id),
+    [temperature.entity_id, humidity.entity_id],
+  );
+  assert.equal(panel._viewSettings().section_flow, "vertical");
 });
 
 test("saves visual visibility settings only for the selected hub", async () => {
@@ -730,15 +769,23 @@ test("saves visual visibility settings only for the selected hub", async () => {
   panel._hub = "Home";
   panel._editorOpen = true;
   panel._editorHub = "Home";
-  panel._editorRooms = {Home:null};
+  panel._editorRooms = {Home:"room:home"};
+  panel._rooms = () => [{key:"room:home", deviceIds:["device-hidden"]}];
+  panel._integrationEntries = () => [{entity_id:"sensor.hidden", device_id:"device-hidden"}];
   panel._editorDrafts = {
     Home:{
-      hidden_sections:["controls"],
-      hidden_devices:["device-hidden"],
-      hidden_entities:["sensor.hidden"],
-      show_entity_ids:true,
-      section_flow:"vertical",
-      history_group_by:"ungrouped",
+      group_by:"room",
+      views:{"room:home":{
+        hidden_sections:["controls"],
+        hidden_devices:["device-hidden"],
+        hidden_entities:["sensor.hidden"],
+        hidden_history_entities:[],
+        show_entity_ids:true,
+        section_flow:"vertical",
+        history_group_by:"ungrouped",
+        device_order:["device-hidden"],
+        history_order:[],
+      }},
     },
   };
   panel._loadHistory = () => {};
@@ -752,11 +799,14 @@ test("saves visual visibility settings only for the selected hub", async () => {
     configs:{
       Home:{
         existing:true,
-        hidden_devices:["device-hidden"],
-        hidden_entities:["sensor.hidden"],
-        show_entity_ids:true,
-        section_flow:"vertical",
-        history_group_by:"ungrouped",
+        view_configs:{"room:home":{
+          hidden_devices:["device-hidden"],
+          hidden_entities:["sensor.hidden"],
+          show_entity_ids:true,
+          device_order:["device-hidden"],
+          history_group_by:"ungrouped",
+          section_flow:"vertical",
+        }},
       },
     },
   });
@@ -852,11 +902,14 @@ test("saves device ordering and removes legacy entity-section ordering", async (
   panel._hub = "Home";
   panel._editorOpen = true;
   panel._editorHub = "Home";
-  panel._editorRooms = {Home:null};
+  panel._editorRooms = {Home:"type:test"};
   panel._editorDrafts = {Home:{
-    hidden_sections:[], hidden_devices:[], hidden_entities:[], show_entity_ids:false,
-    section_flow:"horizontal", group_by:"type", device_order:["plug", "stat"],
+    group_by:"type", views:{"type:test":{
+      hidden_sections:[], hidden_devices:[], hidden_entities:[], hidden_history_entities:[], show_entity_ids:false,
+      section_flow:"horizontal", history_group_by:"type", device_order:["plug", "stat"], history_order:[],
+    }},
   }};
+  panel._rooms = () => [{key:"type:test", deviceIds:["stat", "plug"]}];
   panel._configurableDevices = () => [
     {device:{id:"stat"}, items:[]},
     {device:{id:"plug"}, items:[]},
@@ -867,12 +920,12 @@ test("saves device ordering and removes legacy entity-section ordering", async (
   await panel._saveEditor();
 
   assert.deepEqual(JSON.parse(JSON.stringify(request.configs.Home)), {
-    device_order:["plug", "stat"],
     group_by:"type",
+    view_configs:{"type:test":{device_order:["plug", "stat"]}},
   });
 });
 
-test("reorders room devices while preserving positions belonging to other rooms", () => {
+test("reorders devices within the selected room configuration", () => {
   const {Panel} = setup();
   const panel = new Panel();
   const panels = ["kitchen-room", "kitchen-stat"].map(device => ({dataset:{device}}));
@@ -887,23 +940,21 @@ test("reorders room devices while preserving positions belonging to other rooms"
   panel.shadowRoot.querySelector = selector => selector === "#config-dialog"
     ? {querySelectorAll:() => [container]}
     : null;
-  panel._editorDrafts = {Home:{
-    device_order:["kitchen-room", "office-room", "kitchen-stat", "office-stat"],
-  }};
-  panel._configurableDevices = () => [
-    "kitchen-room", "office-room", "kitchen-stat", "office-stat",
-  ].map(id => ({device:{id}}));
+  panel._editorRooms = {Home:"room:kitchen"};
+  panel._editorDrafts = {Home:{group_by:"room", views:{"room:kitchen":{
+    device_order:["kitchen-room", "kitchen-stat"],
+  }}}};
 
   panel._applyEditorDeviceOrder("Home", ["kitchen-stat", "kitchen-room"]);
 
   assert.deepEqual(
-    Array.from(panel._editorDrafts.Home.device_order),
-    ["kitchen-stat", "office-room", "kitchen-room", "office-stat"],
+    Array.from(panel._editorDrafts.Home.views["room:kitchen"].device_order),
+    ["kitchen-stat", "kitchen-room"],
   );
   assert.deepEqual(panels.map(panel => panel.dataset.device), ["kitchen-stat", "kitchen-room"]);
 });
 
-test("reorders room history charts while preserving positions belonging to other rooms", () => {
+test("reorders history charts within the selected room configuration", () => {
   const {Panel} = setup();
   const panel = new Panel();
   const rows = ["sensor.kitchen_temperature", "sensor.kitchen_humidity"]
@@ -919,25 +970,20 @@ test("reorders room history charts while preserving positions belonging to other
   panel.shadowRoot.querySelector = selector => selector === "#config-dialog"
     ? {querySelectorAll:() => [container]}
     : null;
-  panel._editorDrafts = {Home:{history_order:[
+  panel._editorRooms = {Home:"room:kitchen"};
+  panel._editorDrafts = {Home:{group_by:"room", views:{"room:kitchen":{history_order:[
     "sensor.kitchen_temperature",
-    "sensor.office_temperature",
     "sensor.kitchen_humidity",
-    "sensor.office_humidity",
-  ]}};
-  panel._configurableHistoryItems = () => panel._editorDrafts.Home.history_order
-    .map(entity_id => ({entry:{entity_id}}));
+  ]}}}};
 
   panel._applyEditorHistoryOrder("Home", [
     "sensor.kitchen_humidity",
     "sensor.kitchen_temperature",
   ]);
 
-  assert.deepEqual(Array.from(panel._editorDrafts.Home.history_order), [
+  assert.deepEqual(Array.from(panel._editorDrafts.Home.views["room:kitchen"].history_order), [
     "sensor.kitchen_humidity",
-    "sensor.office_temperature",
     "sensor.kitchen_temperature",
-    "sensor.office_humidity",
   ]);
   assert.deepEqual(rows.map(row => row.dataset.historyEntity), [
     "sensor.kitchen_humidity",
@@ -1105,12 +1151,13 @@ test("builds configuration controls from registry devices and their entities", (
     {entity_id:temperature.entity_id, platform:"wiser", config_entry_id:"hub-a", device_id:"stat"},
     {entity_id:battery.entity_id, platform:"wiser", config_entry_id:"hub-a", device_id:"stat"},
   ];
-  panel._editorDrafts = {Home:{
+  panel._editorDrafts = {Home:{group_by:"room", views:{unassigned:{
     hidden_sections:[],
     hidden_devices:["plug"],
-    hidden_entities:[], hidden_history_entities:[], history_order:[],
-    show_entity_ids:false, section_flow:"horizontal", group_by:"room",
-  }};
+    hidden_entities:[], hidden_history_entities:[], history_order:[], device_order:["stat", "plug"],
+    history_group_by:"device", show_entity_ids:false, section_flow:"horizontal",
+  }}}};
+  panel._editorRooms = {Home:"unassigned"};
   panel._editorHub = "Home";
 
   const markup = panel._editorHubMarkup("Home", 0);
@@ -1118,6 +1165,9 @@ test("builds configuration controls from registry devices and their entities", (
   assert.match(markup, /class="entity-visibility-section history-visibility-section"/);
   assert.equal((markup.match(/class="history-drag-handle"/g) || []).length, 2);
   assert.equal((markup.match(/data-action="visibility-history-entity"/g) || []).length, 2);
+  assert.equal((markup.match(/class="history-visibility-subsection"/g) || []).length, 1);
+  assert.match(markup, /<span>Living thermostat<\/span>/);
+  assert.doesNotMatch(markup, /Living thermostat · (?:Temperature|Battery)/);
   assert.ok(markup.indexOf("grouping-setting") < markup.indexOf("editor-room-tab-scroll"));
   assert.match(markup, /class="editor-hub-tabs editor-room-tabs"/);
   assert.match(markup, /data-action="editor-room"[\s\S]*>Unassigned<\/button>/);
@@ -1135,6 +1185,17 @@ test("builds configuration controls from registry devices and their entities", (
   assert.match(markup, /No enabled entities are available for this device/);
   assert.match(markup, /ha-expansion-panel/);
   assert.doesNotMatch(markup, /data-action="editor-device"/);
+
+  panel._editorDrafts.Home.views.unassigned.history_group_by = "type";
+  const typeGroupedMarkup = panel._editorHubMarkup("Home", 0);
+  assert.equal((typeGroupedMarkup.match(/class="history-visibility-subsection"/g) || []).length, 2);
+  assert.match(typeGroupedMarkup, /<span>Temperature<\/span>/);
+  assert.match(typeGroupedMarkup, /<span>Battery<\/span>/);
+
+  panel._editorDrafts.Home.views.unassigned.history_group_by = "ungrouped";
+  const ungroupedMarkup = panel._editorHubMarkup("Home", 0);
+  assert.match(ungroupedMarkup, /Living thermostat · Temperature/);
+  assert.match(ungroupedMarkup, /Living thermostat · Battery/);
 });
 
 test("groups Type-mode history controls into entity-type subsections", () => {
@@ -1157,13 +1218,13 @@ test("groups Type-mode history controls into entity-type subsections", () => {
     },
     areas:{bedroom:{area_id:"bedroom", name:"Bedroom"}, office:{area_id:"office", name:"Office"}},
   };
-  panel._editorDrafts = {Home:{
+  panel._editorDrafts = {Home:{group_by:"type", views:{"type:room":{
     hidden_sections:[], hidden_devices:[], hidden_entities:[],
     hidden_history_entities:[], history_order:[
       targetOne.entity_id, targetTwo.entity_id, humidity.entity_id,
     ],
-    show_entity_ids:false, section_flow:"horizontal", group_by:"type",
-  }};
+    history_group_by:"type", show_entity_ids:false, section_flow:"horizontal", device_order:[],
+  }}}};
   panel._editorRooms = {Home:"type:room"};
   panel._rooms = () => [{key:"type:room", name:"Room", deviceIds:["one", "two"]}];
   panel._configurableDevices = () => [];
@@ -1188,18 +1249,57 @@ test("groups Type-mode history controls into entity-type subsections", () => {
   assert.equal((markup.match(/class="history-visibility-subsection-body"\s+data-hub="Home"/g) || []).length, 2);
   assert.equal((markup.match(/class="history-visibility-row"/g) || []).length, 3);
 
-  panel._config = {card_configs:{Home:{group_by:"type"}}};
+  panel._config = {card_configs:{Home:{group_by:"type", view_configs:{"type:room":{
+    history_group_by:"type",
+  }}}}};
   panel._hub = "Home";
   panel._chartEntities = () => panel._configurableHistoryItems();
   panel._history = new Map();
   const groupedCharts = panel._charts();
   assert.equal((groupedCharts.match(/class="chart-subsection"/g) || []).length, 2);
-  panel._config.card_configs.Home.history_group_by = "room";
+  panel._config.card_configs.Home.view_configs["type:room"].history_group_by = "room";
   const roomGroupedCharts = panel._charts();
   assert.equal((roomGroupedCharts.match(/class="chart-subsection"/g) || []).length, 2);
   assert.match(roomGroupedCharts, /<h3>Bedroom<\/h3>/);
   assert.match(roomGroupedCharts, /<h3>Office<\/h3>/);
-  panel._config.card_configs.Home.history_group_by = "ungrouped";
+  panel._config.card_configs.Home.view_configs["type:room"].history_group_by = "ungrouped";
+  assert.equal((panel._charts().match(/class="chart-subsection"/g) || []).length, 0);
+});
+
+test("applies Room-mode Device history grouping to rendered charts", () => {
+  const {Panel} = setup();
+  const panel = new Panel();
+  const power = state("sensor.plug_power", 10, {
+    device_class:"power", friendly_name:"Power",
+  });
+  const temperature = state("sensor.room_temperature", 20, {
+    device_class:"temperature", friendly_name:"Temperature",
+  });
+  panel._hass = {states:{
+    [power.entity_id]:power,
+    [temperature.entity_id]:temperature,
+  }};
+  panel._config = {card_configs:{Home:{view_configs:{"room:kitchen":{
+    history_group_by:"device",
+  }}}}};
+  panel._hub = "Home";
+  panel._room = "room:kitchen";
+  panel._devices = [
+    {id:"plug", name:"Wiser Smart Plug", model:"SmartPlug"},
+    {id:"room", name:"Wiser Room", model:"Room"},
+  ];
+  panel._chartEntities = () => [
+    {entry:{entity_id:power.entity_id, device_id:"plug"}, state:power},
+    {entry:{entity_id:temperature.entity_id, device_id:"room"}, state:temperature},
+  ];
+  panel._history = new Map();
+
+  const grouped = panel._charts();
+  assert.equal((grouped.match(/class="chart-subsection"/g) || []).length, 2);
+  assert.match(grouped, /<h3>Smart Plug<\/h3>/);
+  assert.match(grouped, /<h3>Room<\/h3>/);
+
+  panel._config.card_configs.Home.view_configs["room:kitchen"].history_group_by = "ungrouped";
   assert.equal((panel._charts().match(/class="chart-subsection"/g) || []).length, 0);
 });
 

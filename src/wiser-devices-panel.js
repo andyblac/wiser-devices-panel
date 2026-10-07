@@ -12,6 +12,17 @@
   const PAGE_MAX_HORIZONTAL_PADDING = 80;
   const ACTIVE_HUB_STORAGE_PREFIX = "wiser-devices-panel:active-hub:";
   const ACTIVE_ROOM_STORAGE_PREFIX = "wiser-devices-panel:active-room:";
+  const LEGACY_FLAT_VIEW_SETTING_KEYS = [
+    "hidden_sections",
+    "hidden_devices",
+    "hidden_entities",
+    "hidden_history_entities",
+    "history_group_by",
+    "show_entity_ids",
+    "device_order",
+    "history_order",
+    "section_flow",
+  ];
   const activePanelHubs = new Map();
   const activePanelRooms = new Map();
   const FLOW_HORIZONTAL_ICON_PATH = "M3 7.45V4.15H7.4V1.49L11.71 5.8L7.4 10.11V7.45H3ZM15.75 12.2H19.05V16.6H21.71L17.4 20.91L13.09 16.6H15.75V12.2Z";
@@ -453,32 +464,40 @@
     _hubSettings(hub = this._hub) {
       return this._config?.card_configs?.[hub] || {};
     }
-    _historyGrouping(settings = this._hubSettings()) {
-      if (["ungrouped", "room", "type"].includes(settings.history_group_by)) {
+    _viewSettings(hub = this._hub, view = hub === this._hub ? this._room : null, groupBy = null) {
+      const settings = this._hubSettings(hub);
+      const mode = groupBy || (settings.group_by === "type" ? "type" : "room");
+      const viewKey = view || this._rooms(hub, mode)[0]?.key;
+      const configured = viewKey && settings.view_configs?.[viewKey];
+      return configured && typeof configured === "object" ? configured : {};
+    }
+    _historyGrouping(settings = this._viewSettings(), groupBy = null) {
+      if (["ungrouped", "device", "room", "type"].includes(settings.history_group_by)) {
         return settings.history_group_by;
       }
-      return "type";
+      const mode = groupBy || (this._hubSettings().group_by === "type" ? "type" : "room");
+      return mode === "type" ? "type" : "device";
     }
     _hiddenSections(hub = this._hub) {
-      const settings = this._hubSettings(hub);
+      const settings = this._viewSettings(hub);
       return new Set(Array.isArray(settings.hidden_sections)
         ? settings.hidden_sections
         : []);
     }
     _hiddenEntities(hub = this._hub) {
-      const settings = this._hubSettings(hub);
+      const settings = this._viewSettings(hub);
       return new Set(Array.isArray(settings.hidden_entities)
         ? settings.hidden_entities
         : []);
     }
     _hiddenHistoryEntities(hub = this._hub) {
-      const settings = this._hubSettings(hub);
+      const settings = this._viewSettings(hub);
       return new Set(Array.isArray(settings.hidden_history_entities)
         ? settings.hidden_history_entities
         : []);
     }
     _hiddenDevices(hub = this._hub) {
-      const settings = this._hubSettings(hub);
+      const settings = this._viewSettings(hub);
       return new Set(Array.isArray(settings.hidden_devices) ? settings.hidden_devices : []);
     }
     _configurableDevices(hub = this._hub) {
@@ -498,7 +517,7 @@
               entityName(right.state, right.entry, this._hass),
             )),
         }));
-      return this._sortDeviceItems(devices, this._hubSettings(hub).device_order, collator);
+      return this._sortDeviceItems(devices, this._viewSettings(hub).device_order, collator);
     }
     _sortDeviceItems(items, order, collator = new Intl.Collator(languageFor(this._hass), {sensitivity:"base"})) {
       const rank = new Map((Array.isArray(order) ? order : []).map((id, index) => [id, index]));
@@ -632,7 +651,10 @@
       const isRoom = action === "room";
       const isEditorRoom = action === "editor-room";
       const values = isRoom || isEditorRoom
-        ? this._rooms(isEditorRoom ? tab.dataset.hub : this._hub).map(room => room.key)
+        ? this._rooms(
+          isEditorRoom ? tab.dataset.hub : this._hub,
+          isEditorRoom ? this._editorDrafts?.[tab.dataset.hub]?.group_by : undefined,
+        ).map(room => room.key)
         : this._config?.hubs || [];
       const value = isRoom || isEditorRoom
         ? tab.dataset.room
@@ -859,7 +881,7 @@
     }
     _chartEntities() {
       if (this._hiddenSections().has("history")) return [];
-      const settings = this._hubSettings();
+      const settings = this._viewSettings();
       const hiddenEntities = this._hiddenHistoryEntities();
       const candidates = this._hubEntries()
         .map(entry => ({entry, state:this._hass?.states?.[entry.entity_id]}))
@@ -891,7 +913,7 @@
         this._integrationEntries(false, hub)
           .map(entry => ({entry, state:this._hass?.states?.[entry.entity_id]}))
           .filter(({entry, state}) => entry.device_id && state && chartable(entry, state)),
-        this._hubSettings(hub).history_order,
+        this._viewSettings(hub).history_order,
       );
     }
 
@@ -1078,14 +1100,23 @@
       return {devices, disabledDevices, rooms, enabled, disabled, offline, batteries};
     }
 
-    _openEditor() {
-      if (!this._hass?.user?.is_admin || !this._config?.panel_id || !this._config?.hubs?.length) return;
-      const dialog = this.shadowRoot.querySelector?.("#config-dialog");
-      if (dialog?.open) return;
-      this._editorHub = this._config.hubs?.includes(this._hub) ? this._hub : this._config.hubs?.[0];
-      const settings = this._hubSettings(this._editorHub);
-      this._tabScrollPositions.delete(`editor-rooms:${this._editorHub}`);
-      this._editorDrafts = {[this._editorHub]:{
+    _editorViewDraft(hub, view = this._editorRooms?.[hub]) {
+      return view ? this._editorDrafts?.[hub]?.views?.[view] : undefined;
+    }
+
+    _createEditorViewDraft(hub, group, groupBy, devices, historyItems) {
+      const settings = this._viewSettings(hub, group.key, groupBy);
+      const deviceIds = new Set(group.deviceIds || []);
+      const deviceOrder = this._sortDeviceItems(
+        devices.filter(({device}) => deviceIds.has(device.id)),
+        settings.device_order,
+      ).map(({device}) => device.id);
+      const historyOrder = this._sortHistoryItems(
+        historyItems.filter(({entry}) => deviceIds.has(entry.device_id)),
+        settings.history_order,
+      ).map(({entry}) => entry.entity_id);
+      const historyGroupBy = this._historyGrouping(settings, groupBy);
+      return {
         hidden_sections:Array.isArray(settings.hidden_sections) && settings.hidden_sections.includes("history")
           ? ["history"]
           : [],
@@ -1094,15 +1125,47 @@
         hidden_history_entities:[...(Array.isArray(settings.hidden_history_entities)
           ? settings.hidden_history_entities
           : [])],
-        history_group_by:this._historyGrouping(settings),
+        history_group_by:groupBy === "room" && historyGroupBy === "room"
+          ? "device"
+          : historyGroupBy,
         show_entity_ids:Boolean(settings.show_entity_ids),
-        device_order:this._configurableDevices(this._editorHub).map(({device}) => device.id),
-        history_order:this._configurableHistoryItems(this._editorHub).map(({entry}) => entry.entity_id),
+        device_order:deviceOrder,
+        history_order:historyOrder,
         section_flow:sectionFlow(settings.section_flow),
-        group_by:settings.group_by === "type" ? "type" : "room",
-      }};
+      };
+    }
+
+    _openEditor() {
+      if (!this._hass?.user?.is_admin || !this._config?.panel_id || !this._config?.hubs?.length) return;
+      const dialog = this.shadowRoot.querySelector?.("#config-dialog");
+      if (dialog?.open) return;
+      this._editorHub = this._config.hubs?.includes(this._hub) ? this._hub : this._config.hubs?.[0];
+      const settings = this._hubSettings(this._editorHub);
+      const groupBy = settings.group_by === "type" ? "type" : "room";
+      this._tabScrollPositions.delete(`editor-rooms:${this._editorHub}`);
+      const devices = this._configurableDevices(this._editorHub);
+      const historyItems = this._configurableHistoryItems(this._editorHub);
+      const groupsByMode = Object.fromEntries(["room", "type"].map(mode => (
+        [mode, this._rooms(this._editorHub, mode)]
+      )));
+      const views = {};
+      for (const mode of ["room", "type"]) {
+        for (const group of groupsByMode[mode]) {
+          views[group.key] = this._createEditorViewDraft(
+            this._editorHub,
+            group,
+            mode,
+            devices,
+            historyItems,
+          );
+        }
+      }
+      this._editorDrafts = {[this._editorHub]:{group_by:groupBy, views}};
+      const activeGroups = groupsByMode[groupBy];
       this._editorRooms = {
-        [this._editorHub]:this._rooms(this._editorHub, this._editorDrafts[this._editorHub].group_by)[0]?.key || null,
+        [this._editorHub]:activeGroups.find(group => group.key === this._room)?.key
+          || activeGroups[0]?.key
+          || null,
       };
       this._editorError = "";
       this._expandedEditorHistoryGroups.clear();
@@ -1162,45 +1225,56 @@
       this._updateEditorState();
       try {
         const hub = this._editorHub;
-        const draft = this._editorDrafts[hub];
+        const hubDraft = this._editorDrafts[hub];
         const settings = {...this._hubSettings(hub)};
-        const hiddenSections = draft.hidden_sections?.includes("history") ? ["history"] : [];
-        const hiddenDevices = [...new Set(draft.hidden_devices || [])].sort();
-        const hiddenEntities = [...new Set(draft.hidden_entities || [])].sort();
-        const historyEntityIds = new Set(
-          this._configurableHistoryItems(hub).map(({entry}) => entry.entity_id),
-        );
-        const hiddenHistoryEntities = [...new Set(draft.hidden_history_entities || [])]
-          .filter(id => historyEntityIds.has(id))
-          .sort();
-        if (hiddenSections.length) settings.hidden_sections = hiddenSections;
-        else delete settings.hidden_sections;
-        if (hiddenDevices.length) settings.hidden_devices = hiddenDevices;
-        else delete settings.hidden_devices;
-        if (hiddenEntities.length) settings.hidden_entities = hiddenEntities;
-        else delete settings.hidden_entities;
-        if (hiddenHistoryEntities.length) settings.hidden_history_entities = hiddenHistoryEntities;
-        else delete settings.hidden_history_entities;
-        if (draft.show_entity_ids) settings.show_entity_ids = true;
-        else delete settings.show_entity_ids;
-        const deviceIds = new Set(this._configurableDevices(hub).map(({device}) => device.id));
-        const deviceOrder = [...new Set(draft.device_order || [])].filter(id => deviceIds.has(id));
-        for (const id of deviceIds) if (!deviceOrder.includes(id)) deviceOrder.push(id);
-        if (deviceOrder.length) settings.device_order = deviceOrder;
-        else delete settings.device_order;
-        const historyOrder = [...new Set(draft.history_order || [])]
-          .filter(id => historyEntityIds.has(id));
-        for (const id of historyEntityIds) if (!historyOrder.includes(id)) historyOrder.push(id);
-        if (historyOrder.length) settings.history_order = historyOrder;
-        else delete settings.history_order;
+        const entries = this._integrationEntries(false, hub);
+        const historyItems = this._configurableHistoryItems(hub);
+        const viewConfigs = {};
+        for (const mode of ["room", "type"]) {
+          for (const group of this._rooms(hub, mode)) {
+            const draft = hubDraft.views[group.key];
+            if (!draft) continue;
+            const deviceIds = new Set(group.deviceIds || []);
+            const entityIds = new Set(entries
+              .filter(entry => deviceIds.has(entry.device_id))
+              .map(entry => entry.entity_id));
+            const historyEntityIds = new Set(historyItems
+              .filter(({entry}) => deviceIds.has(entry.device_id))
+              .map(({entry}) => entry.entity_id));
+            const view = {};
+            if (draft.hidden_sections?.includes("history")) view.hidden_sections = ["history"];
+            const hiddenDevices = [...new Set(draft.hidden_devices || [])]
+              .filter(id => deviceIds.has(id)).sort();
+            if (hiddenDevices.length) view.hidden_devices = hiddenDevices;
+            const hiddenEntities = [...new Set(draft.hidden_entities || [])]
+              .filter(id => entityIds.has(id)).sort();
+            if (hiddenEntities.length) view.hidden_entities = hiddenEntities;
+            const hiddenHistoryEntities = [...new Set(draft.hidden_history_entities || [])]
+              .filter(id => historyEntityIds.has(id)).sort();
+            if (hiddenHistoryEntities.length) view.hidden_history_entities = hiddenHistoryEntities;
+            if (draft.show_entity_ids) view.show_entity_ids = true;
+            const deviceOrder = [...new Set(draft.device_order || [])]
+              .filter(id => deviceIds.has(id));
+            for (const id of deviceIds) if (!deviceOrder.includes(id)) deviceOrder.push(id);
+            if (deviceOrder.length) view.device_order = deviceOrder;
+            const historyOrder = [...new Set(draft.history_order || [])]
+              .filter(id => historyEntityIds.has(id));
+            for (const id of historyEntityIds) if (!historyOrder.includes(id)) historyOrder.push(id);
+            if (historyOrder.length) view.history_order = historyOrder;
+            const defaultHistoryGrouping = mode === "type" ? "type" : "device";
+            if (["ungrouped", "device", "room", "type"].includes(draft.history_group_by)
+              && draft.history_group_by !== defaultHistoryGrouping) {
+              view.history_group_by = draft.history_group_by;
+            }
+            if (sectionFlow(draft.section_flow) === "vertical") view.section_flow = "vertical";
+            viewConfigs[group.key] = view;
+          }
+        }
+        settings.view_configs = viewConfigs;
+        for (const key of LEGACY_FLAT_VIEW_SETTING_KEYS) delete settings[key];
         delete settings.history_grouped;
-        if (["ungrouped", "room"].includes(draft.history_group_by)) {
-          settings.history_group_by = draft.history_group_by;
-        } else delete settings.history_group_by;
         delete settings.section_order;
-        if (sectionFlow(draft.section_flow) === "vertical") settings.section_flow = "vertical";
-        else delete settings.section_flow;
-        if (draft.group_by === "type") settings.group_by = "type";
+        if (hubDraft.group_by === "type") settings.group_by = "type";
         else delete settings.group_by;
         delete settings.device_configs;
         const configs = {[hub]:settings};
@@ -1280,15 +1354,17 @@
     }
 
     _editorHubMarkup(hub, index) {
-      const draft = this._editorDrafts?.[hub];
-      if (!draft) return "";
-      const rooms = this._rooms(hub, draft.group_by);
+      const hubDraft = this._editorDrafts?.[hub];
+      if (!hubDraft) return "";
+      const rooms = this._rooms(hub, hubDraft.group_by);
       const configuredRoom = this._editorRooms?.[hub];
       const activeRoom = rooms.some(room => room.key === configuredRoom)
         ? configuredRoom
         : rooms[0]?.key || null;
       this._editorRooms[hub] = activeRoom;
       const room = rooms.find(item => item.key === activeRoom);
+      const draft = this._editorViewDraft(hub, activeRoom);
+      if (!draft) return "";
       const roomDeviceIds = new Set(room?.deviceIds || []);
       const hiddenDevices = new Set(draft.hidden_devices || []);
       const hiddenEntities = new Set(draft.hidden_entities || []);
@@ -1297,7 +1373,7 @@
       const roomTabs = rooms.length ? this._tabScroller(`<nav
         class="editor-hub-tabs editor-room-tabs"
         role="tablist"
-        aria-label="${esc(this._t(draft.group_by === "type" ? "panel.device_types" : "panel.wiser_rooms"))}"
+        aria-label="${esc(this._t(hubDraft.group_by === "type" ? "panel.device_types" : "panel.wiser_rooms"))}"
       >${rooms.map((item, roomIndex) => `<button
         type="button"
         id="editor-room-tab-${index}-${roomIndex}"
@@ -1317,9 +1393,11 @@
         this._configurableHistoryItems(hub),
         draft.history_order,
       ).filter(({entry}) => roomDeviceIds.has(entry.device_id));
-      const historyRowMarkup = ({entry, state}) => {
+      const historyRowMarkup = ({entry, state}, showDeviceLabel = true) => {
         const device = this._devices.find(item => item.id === entry.device_id);
-        const deviceLabel = device ? this._deviceDisplayName(device, draft.group_by, hub) : "";
+        const deviceLabel = showDeviceLabel && device
+          ? this._deviceDisplayName(device, hubDraft.group_by, hub)
+          : "";
         const name = entityName(state, entry, this._hass);
         return `<div
           class="history-visibility-row"
@@ -1342,16 +1420,23 @@
         </div>`;
       };
       let historyRows;
-      if (draft.group_by === "type" && draft.history_group_by !== "ungrouped") {
+      const historyGroupMode = draft.history_group_by;
+      const groupHistoryByDevice = historyGroupMode === "device";
+      if (historyGroupMode !== "ungrouped") {
         const groups = new Map();
         for (const item of historyItems) {
-          const label = this._historyGroupLabel(item, draft.history_group_by, hub);
+          const label = this._historyGroupingLabel(item, historyGroupMode, hub);
           if (!groups.has(label)) groups.set(label, []);
           groups.get(label).push(item);
         }
         historyRows = Array.from(groups, ([label, items]) => {
           const enabled = items.filter(({entry}) => !hiddenHistoryEntities.has(entry.entity_id)).length;
-          const collapseKey = JSON.stringify([hub, activeRoom, draft.history_group_by, label]);
+          const collapseKey = JSON.stringify([
+            hub,
+            activeRoom,
+            historyGroupMode,
+            label,
+          ]);
           const expanded = this._expandedEditorHistoryGroups.has(collapseKey);
           return `<section
             class="history-visibility-subsection"
@@ -1383,17 +1468,17 @@
               data-hub="${esc(hub)}"
               ${expanded ? "" : "hidden"}
             >
-              ${items.map(historyRowMarkup).join("")}
+              ${items.map(item => historyRowMarkup(item, !groupHistoryByDevice)).join("")}
             </div>
           </section>`;
         }).join("");
       } else {
-        historyRows = historyItems.map(historyRowMarkup).join("");
+        historyRows = historyItems.map(item => historyRowMarkup(item)).join("");
       }
       const deviceSections = roomDeviceItems
         .map(({device, items}) => {
-          const deviceName = this._deviceDisplayName(device, draft.group_by, hub);
-          const deviceMetadata = this._deviceMetadata(device, draft.group_by, hub).join(" · ");
+          const deviceName = this._deviceDisplayName(device, hubDraft.group_by, hub);
+          const deviceMetadata = this._deviceMetadata(device, hubDraft.group_by, hub).join(" · ");
           const rows = items.map(({entry, state}) => `<ha-checkbox
             class="visibility-row entity-visibility-row"
             data-action="visibility-entity"
@@ -1473,7 +1558,7 @@
                 aria-label="${esc(this._t("panel.history_section"))}" ${hiddenSections.has("history") ? "" : "checked"}></ha-switch>
             </div>
             <div class="history-visibility-list" data-hub="${esc(hub)}">
-              ${draft.group_by === "type" ? `<div class="history-group-by-setting">
+              <div class="history-group-by-setting">
                 <ha-icon icon="mdi:shape-outline"></ha-icon>
                 <span>${this._t("panel.group_by")}</span>
                 <ha-button-toggle-group
@@ -1483,7 +1568,7 @@
                   no-wrap
                   aria-label="${esc(this._t("panel.group_by"))}"
                 ></ha-button-toggle-group>
-              </div>` : ""}
+              </div>
               ${historyRows || `<p class="device-config-empty">${this._t("panel.no_history_entities")}</p>`}
             </div>
           </ha-expansion-panel>
@@ -1531,7 +1616,7 @@
         toggle.addEventListener("click", event => event.stopPropagation());
       }
       for (const toggle of dialog.querySelectorAll?.("ha-button-toggle-group.section-flow-options") || []) {
-        const draft = this._editorDrafts?.[toggle.dataset.hub];
+        const draft = this._editorViewDraft(toggle.dataset.hub);
         toggle.buttons = [
           {
             label:this._t("panel.flow_horizontal"),
@@ -1570,16 +1655,22 @@
       }
       for (const toggle of dialog.querySelectorAll?.("ha-button-toggle-group.history-grouping-options") || []) {
         const hub = toggle.dataset.hub;
-        const draft = this._editorDrafts?.[hub];
-        toggle.buttons = [
+        const hubDraft = this._editorDrafts?.[hub];
+        const draft = this._editorViewDraft(hub);
+        toggle.buttons = hubDraft?.group_by === "room" ? [
+          {label:this._t("panel.group_ungrouped"), value:"ungrouped"},
+          {label:this._t("panel.device_one"), value:"device"},
+          {label:this._t("panel.type_one"), value:"type"},
+        ] : [
           {label:this._t("panel.group_ungrouped"), value:"ungrouped"},
           {label:this._t("panel.room_one"), value:"room"},
           {label:this._t("panel.type_one"), value:"type"},
         ];
-        toggle.active = draft?.history_group_by || "type";
+        toggle.active = draft?.history_group_by
+          || (hubDraft?.group_by === "room" ? "device" : "type");
         toggle.addEventListener("value-changed", event => {
           const value = event.detail?.value;
-          if (!draft || !["ungrouped", "room", "type"].includes(value)
+          if (!draft || !["ungrouped", "device", "room", "type"].includes(value)
             || draft.history_group_by === value) return;
           draft.history_group_by = value;
           this._renderEditor();
@@ -1615,12 +1706,12 @@
     }
 
     _applyEditorDeviceOrder(hub, visibleOrder) {
-      const draft = this._editorDrafts?.[hub];
+      const draft = this._editorViewDraft(hub);
       const dialog = this.shadowRoot.querySelector?.("#config-dialog");
       const container = Array.from(dialog?.querySelectorAll?.(".device-visibility-sections") || [])
         .find(candidate => candidate.dataset.hub === hub);
       if (!draft || !container) return;
-      const allIds = this._configurableDevices(hub).map(({device}) => device.id);
+      const allIds = [...new Set(draft.device_order || [])];
       const configured = [...new Set(draft.device_order || [])].filter(id => allIds.includes(id));
       for (const id of allIds) if (!configured.includes(id)) configured.push(id);
       const visibleIds = new Set(visibleOrder);
@@ -1712,9 +1803,9 @@
     }
 
     _updateEditorHistoryOrder(hub, visibleOrder) {
-      const draft = this._editorDrafts?.[hub];
+      const draft = this._editorViewDraft(hub);
       if (!draft) return false;
-      const allIds = this._configurableHistoryItems(hub).map(({entry}) => entry.entity_id);
+      const allIds = [...new Set(draft.history_order || [])];
       const configured = [...new Set(draft.history_order || [])].filter(id => allIds.includes(id));
       for (const id of allIds) if (!configured.includes(id)) configured.push(id);
       const visibleIds = new Set(visibleOrder);
@@ -2027,7 +2118,7 @@
           </span>
           <span class="entity-copy">
             <strong>${esc(entityName(state, entry, this._hass))}</strong>
-            ${this._hubSettings().show_entity_ids ? `<small>${entityId}</small>` : ""}
+            ${this._viewSettings().show_entity_ids ? `<small>${entityId}</small>` : ""}
           </span>
           <span class="entity-state">
             <state-display data-state-display="${entityId}"></state-display>
@@ -2056,6 +2147,19 @@
       if (groupBy !== "room") return entityName(state, entry, this._hass);
       const device = this._devices.find(item => item.id === entry.device_id);
       return this._areaName(device?.area_id) || this._t("panel.unassigned");
+    }
+
+    _historyDeviceLabel({entry}, hub = this._hub) {
+      const device = this._devices.find(item => item.id === entry.device_id);
+      if (!device) return this._t("panel.other_type");
+      if (this._isRoomDevice(device, hub)) return this._t("panel.room_one");
+      return this._deviceName(device) || this._t("panel.other_type");
+    }
+
+    _historyGroupingLabel(item, historyGroupBy, hub = this._hub) {
+      return historyGroupBy === "device"
+        ? this._historyDeviceLabel(item, hub)
+        : this._historyGroupLabel(item, historyGroupBy, hub);
     }
 
     _chartCard({entry, state}, index) {
@@ -2120,17 +2224,14 @@
     _charts() {
       const candidates = this._chartEntities();
       if (!candidates.length) return "";
-      const historyGrouping = this._historyGrouping();
-      const grouped = this._hubSettings().group_by === "type"
-        && historyGrouping !== "ungrouped";
+      const settings = this._viewSettings();
+      const historyGrouping = this._historyGrouping(settings);
+      const grouped = historyGrouping !== "ungrouped";
       let chartMarkup;
       if (grouped) {
         const groups = new Map();
         for (const item of candidates) {
-          const label = this._historyGroupLabel(
-            item,
-            historyGrouping,
-          );
+          const label = this._historyGroupingLabel(item, historyGrouping);
           if (!groups.has(label)) groups.set(label, []);
           groups.get(label).push(item);
         }
@@ -2165,7 +2266,8 @@
     }
 
     _groups(entities) {
-      const settings = this._hubSettings();
+      const settings = this._viewSettings();
+      const groupBy = this._hubSettings().group_by;
       const panelDevices = this._panelDevices();
       const grouped = new Map(panelDevices.map(device => [device.id, {device, items:[]}]))
       for (const item of entities) grouped.get(item.entry.device_id)?.items.push(item);
@@ -2177,7 +2279,7 @@
       )
         .map(({device, items}, order) => {
         const offline = items.filter(({state}) => unavailable(state)).length;
-        const deviceMetadata = this._deviceMetadata(device, settings.group_by, this._hub);
+        const deviceMetadata = this._deviceMetadata(device, groupBy, this._hub);
         const itemMarkup = items
           .sort((a, b) => (
             entityName(a.state, a.entry, this._hass)
@@ -2194,7 +2296,7 @@
           <summary>
             <span class="group-icon"><ha-icon icon="mdi:devices"></ha-icon></span>
             <span>
-              <strong>${esc(this._deviceDisplayName(device, settings.group_by, this._hub))}</strong>
+              <strong>${esc(this._deviceDisplayName(device, groupBy, this._hub))}</strong>
               <small>
                 ${esc(deviceMetadata.join(" · "))}
                 ${deviceMetadata.length ? " · " : ""}${items.length} ${this._t(pluralKey("panel.entity", items.length, this._hass))}
@@ -3626,7 +3728,7 @@
         ? `<p class="message">${this._t("panel.discovering_entities")}</p>`
         : `${this._charts()}
           <div
-            class="groups flow-${sectionFlow(this._hubSettings().section_flow)}"
+            class="groups flow-${sectionFlow(this._viewSettings().section_flow)}"
             style="--group-columns:${this._groupColumnCount}"
           >
             ${entityGroups || (!entities.length ? `<p class="empty">${this._t("panel.empty")}</p>` : "")}
@@ -3828,12 +3930,12 @@
     async _change(event) {
       const target = event.target;
       if (target.dataset.action === "show-entity-ids") {
-        const draft = this._editorDrafts?.[target.dataset.hub];
+        const draft = this._editorViewDraft(target.dataset.hub);
         if (draft) draft.show_entity_ids = Boolean(target.checked);
         return;
       }
       if (target.dataset.action === "visibility-history-group") {
-        const draft = this._editorDrafts?.[target.dataset.hub];
+        const draft = this._editorViewDraft(target.dataset.hub);
         const group = target.closest?.(".history-visibility-subsection");
         if (!draft || !group) return;
         const hidden = new Set(draft.hidden_history_entities || []);
@@ -3852,7 +3954,7 @@
         return;
       }
       if (["visibility-section", "visibility-device", "visibility-entity", "visibility-history-entity"].includes(target.dataset.action)) {
-        const draft = this._editorDrafts?.[target.dataset.hub];
+        const draft = this._editorViewDraft(target.dataset.hub);
         if (!draft) return;
         const property = {
           "visibility-section":"hidden_sections",

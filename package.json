@@ -1,6 +1,6 @@
 {
   "name": "wiser-devices-panel",
-  "version": "0.1.0-dev.56",
+  "version": "0.1.0-dev.57",
   "private": true,
   "description": "Room-organised Wiser devices panel for Home Assistant",
   "license": "MIT",

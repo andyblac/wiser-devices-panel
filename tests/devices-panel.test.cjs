@@ -37,7 +37,7 @@ function setup() {
       define(name, constructor) { elements[name] = constructor; },
     },
   };
-  const languages = ["en-US", "en-GB", "fr", "de"];
+  const languages = ["en-US", "en-GB", "fr", "de", "hu"];
   const translations = Object.fromEntries(languages.map(language => [
     language,
     JSON.parse(fs.readFileSync(
@@ -110,6 +110,7 @@ test("localizes panel labels from Home Assistant's language", () => {
   assert.equal(helpers.languageFor({locale:{language:"en-GB"}}), "en-GB");
   assert.equal(helpers.languageFor({language:"fr-FR"}), "fr");
   assert.equal(helpers.languageFor({language:"de-DE"}), "de");
+  assert.equal(helpers.languageFor({language:"hu-HU"}), "hu");
   assert.equal(helpers.localize("panel.needs_attention", {language:"en-GB"}), "Needs attention");
   assert.equal(helpers.localize("panel.at_a_glance", {language:"fr"}), "Vue d’ensemble");
   assert.equal(
@@ -119,6 +120,10 @@ test("localizes panel labels from Home Assistant's language", () => {
   assert.equal(
     helpers.localize("panel.toggle_sidebar", {language:"de"}),
     "Seitenleiste ein-/ausblenden",
+  );
+  assert.equal(
+    helpers.localize("panel.settings_title", {language:"hu"}, {hub:"WiserHeat123"}),
+    "WiserHeat123 – Panelbeállítások",
   );
   assert.equal(helpers.localize("panel.at_a_glance", {language:"es"}), "At a glance");
   const nativeKeys = {
@@ -160,7 +165,7 @@ test("localizes panel labels from Home Assistant's language", () => {
   }
 });
 
-test("keeps complete French and German translation catalogs", () => {
+test("keeps complete French, German, and Hungarian translation catalogs", () => {
   const catalog = language => JSON.parse(fs.readFileSync(
     path.join(__dirname, `../src/localize/languages/${language}.json`),
     "utf8",
@@ -168,6 +173,7 @@ test("keeps complete French and German translation catalogs", () => {
   const expectedKeys = Object.keys(catalog("en-US")).sort();
   assert.deepEqual(Object.keys(catalog("fr")).sort(), expectedKeys);
   assert.deepEqual(Object.keys(catalog("de")).sort(), expectedKeys);
+  assert.deepEqual(Object.keys(catalog("hu")).sort(), expectedKeys);
 });
 
 test("uses Home Assistant's native entity name and state formatters", () => {

@@ -751,7 +751,8 @@ const root = path.resolve(__dirname, "..");
       const wrapper = element.shadowRoot.querySelector(
         '#config-dialog .hub-editor[data-hub="Home"] .editor-room-tab-scroll',
       );
-      wrapper.style.width = "280px";
+      // Force overflow independently of the runner's font metrics.
+      wrapper.style.width = "160px";
       element._updateTabScrollControl(wrapper);
     });
     await page.waitForFunction(() =>

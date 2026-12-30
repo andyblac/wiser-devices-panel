@@ -33,6 +33,8 @@ not register a Lovelace card.
 ## Development
 
 ```bash
+npm ci
+npx playwright install chromium
 npm test
 npm run build:dev
 ```
@@ -40,6 +42,8 @@ npm run build:dev
 The generated release asset is `dist/wiser-devices-panel.js`.
 
 ## Build commands
+
+Builds format source files with Prettier locally. CI checks formatting before bundling. Test builds also check formatting.
 
 Run from this repository with Node dependencies already installed:
 

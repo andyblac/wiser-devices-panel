@@ -24,9 +24,7 @@
       "repository": "andyblac/wiser-controls-card",
       "component": "wiser-controls-card",
       "panel": "wiser-controls-panel",
-      "legacy_filenames": [
-        "wiser-rooms-card.js"
-      ]
+      "legacy_filenames": ["wiser-rooms-card.js"]
     },
     {
       "id": "hub",
